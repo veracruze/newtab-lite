@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>New Tab</title>
+<link rel="stylesheet" href="newtab.css">
+</head>
+<body>
+<div id="bg"></div>
+<div id="dim"></div>
+
+<main id="stage">
+  <div id="overlays"></div>
+</main>
+
+<div id="toolbar">
+  <button id="btnEdit" class="btn" type="button" aria-pressed="false" hidden>Done editing</button>
+  <button id="btnSettings" class="btn" type="button">Settings</button>
+</div>
+
+<aside id="settings" inert>
+  <header>
+    <h2>Settings</h2>
+    <button id="btnSettingsClose" class="btn" type="button">Close</button>
+  </header>
+  <div id="setBody"></div>
+  <p id="setError" class="error" hidden></p>
+</aside>
+
+<div id="popup" role="menu" aria-label="Group links" hidden></div>
+<div id="ctx" role="menu" hidden></div>
+<div id="toast" role="status" hidden></div>
+
+<dialog id="editor">
+  <form id="editForm">
+    <h2 id="edTitle">Add link</h2>
+    <label>Name
+      <input id="edName" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+    </label>
+    <label id="edUrlRow">Address
+      <input id="edUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://example.com">
+    </label>
+    <label id="edEntriesRow">Menu items
+      <textarea id="edEntries" rows="7" spellcheck="false"></textarea>
+    </label>
+    <p id="edHint" class="hint">One item per line: <code>Title | address</code> or just an address. <code># Heading</code> adds a heading, <code>---</code> a separator.</p>
+    <p id="edError" class="error" hidden></p>
+    <div class="row">
+      <button id="edDelete" class="btn danger" type="button">Delete</button>
+      <span class="grow"></span>
+      <button id="edCancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<input id="fileImage" type="file" accept="image/*" hidden>
+<input id="fileImport" type="file" accept=".json,application/json" hidden>
+
+<script src="newtab.js"></script>
+</body>
+</html>

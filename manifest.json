@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Newtab Lite",
+  "version": "0.5.0",
+  "description": "Light weight new tab addon: auto-fitting grid with clocks, weather, calendar, greeting overlays, link groups and per-feature languages.",
+  "icons": {
+    "48": "icons/icon-48.png",
+    "96": "icons/icon-96.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "newtab-lite@veracruze",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["locationInfo", "browsingActivity"]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
+    }
+  },
+  "permissions": ["storage", "unlimitedStorage", "geolocation"],
+  "host_permissions": [
+    "https://api.open-meteo.com/",
+    "https://geocoding-api.open-meteo.com/"
+  ],
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  }
+}
