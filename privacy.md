@@ -1,6 +1,8 @@
 # Privacy Policy for Newtab Lite
 
-**Newtab Lite** does not run analytics, tracking, or advertising, and does not operate any developer-owned backend servers.
+_Last updated: 1 December 2026 (version 0.5.2)_
+
+**Newtab Lite** does not run analytics, tracking, or advertising, has no accounts, and does not operate any developer-owned backend servers. Nothing is ever sent to the developer, and no data is sold or shared for advertising.
 
 ## Local Storage
 
@@ -8,24 +10,36 @@ All extension settings, widget layouts, quick links, cached weather data, and up
 
 ## External Requests
 
-When specific features are enabled, your browser makes direct requests to third-party services:
+Your browser makes direct requests to the third-party services below. They are operated by those third parties, not by the developer, and their own privacy policies apply to what they receive.
 
-1. **Weather ([Open-Meteo](https://open-meteo.com/)):**
+1. **Weather ([Open-Meteo](https://open-meteo.com/))** — only while **Show weather** is on:
 
-   * If you configure a city name, that city name and your selected weather language are sent to `geocoding-api.open-meteo.com` to look up coordinates.
+   * If you configure a city name, that city name and your selected weather language are sent to `geocoding-api.open-meteo.com` to look up coordinates. The resulting coordinates are then sent to `api.open-meteo.com` to retrieve the forecast.
 
-   * If you choose **My current location**, your browser's geolocation coordinates are sent to `api.open-meteo.com` to retrieve the forecast.
+   * If you choose **My current location**, your device's coordinates are obtained through Firefox's geolocation feature (which may itself use a network location provider, as it does for any website you allow) and sent to `api.open-meteo.com` to retrieve the forecast. No city name is sent in this mode.
 
    * Weather responses are cached locally for 30 minutes to minimize requests.
 
    * You can disable weather requests at any time in **Settings → Weather → Show weather**.
 
-2. **Link Favicons (`services.bonjourr.fr`):**
+2. **Link favicons** — requested for every quick link, including the sample links that come with a fresh install:
 
-   * By default, quick-link URLs (origin and path) are requested from Bonjourr's favicon service (`https://services.bonjourr.fr/favicon/blob/`) with `no-referrer` to display site icons.
+   * **Bonjourr icon service (default):** the origin and path of each link (for example `https://example.com/page`, without query string or fragment) are requested from `services.bonjourr.fr`, sent with `no-referrer`, to display site icons.
 
-   * You can switch **Icon source** in **Settings → Quick links** to **DuckDuckGo** (`icons.duckduckgo.com`) or **Website only (private)** (which fetches `/favicon.ico` directly from each site without a third-party proxy).
+   * **DuckDuckGo:** only the hostname of each link is requested from `icons.duckduckgo.com`.
+
+   * **Website only (private):** `/favicon.ico` is requested directly from each linked site, with no third-party service involved.
+
+   * With the Bonjourr and DuckDuckGo options, if the service has no icon, the extension falls back to requesting `/favicon.ico` directly from the linked site, which reveals your browser's IP address to that site, as visiting it would.
+
+   * You can change **Icon source** in **Settings → Quick links**.
+
+No other external requests are made. Newtab Lite does not read your browsing history, open tabs, or bookmarks.
+
+## Data collection declaration
+
+In line with Firefox's data collection permissions, Newtab Lite declares **location information** (city name or coordinates sent to Open-Meteo for weather) and **browsing activity** (link addresses sent to the favicon service chosen above) as data that can leave your device. Both are limited to the requests described in this policy.
 
 ## Contact
 
-If you have questions about this privacy policy, please open an issue on the project's GitHub repository.
+If you have questions about this privacy policy, please open an issue on the project's GitHub repository: <https://github.com/veracruze/newtab-lite/issues>.
