@@ -84,6 +84,16 @@ body.scaled-over { overflow-y: auto; } /* rows fit via --fit; the page itself ne
 .clock { font-size: calc(4.8em * var(--clock-k, 1)); font-weight: 200; line-height: 1.05; letter-spacing: .07em; font-variant-numeric: tabular-nums; }
 .clocks.multi .clock { font-size: calc(3.4em * var(--clock-k, 1)); }
 .cp { margin-inline-start: .4em; font-size: .28em; font-weight: 300; letter-spacing: .05em; }
+/* Stable clock geometry: one fixed cell per glyph (cells are written by setClockText in newtab.js) */
+.ct { display: inline-flex; justify-content: center; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1;
+  min-width: calc(var(--nd, 4) * (1ch + .07em) + var(--ns, 1) * (.38em + .07em)); }
+.ct > span { display: inline-block; flex: none; text-align: center; letter-spacing: 0; margin-inline-end: .07em; }
+.ct > .d { width: 1ch; }
+.ct > .sep { width: .38em; }
+.cp { display: inline-block; min-width: 2.1em; } /* "AM" and "PM" differ in width */
+.cp:empty { display: none; }
+/* digits in other tick-less widgets must not jitter on refresh either */
+.w-temp, .w-day, .cal-title { font-variant-numeric: tabular-nums; }
 .region { margin-bottom: .2em; font-size: .85em; font-weight: 300; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-dim); }
 .date { margin-top: .35em; font-size: 1.15em; font-weight: 300; color: var(--ink-dim); }
 .clocks.multi .date { font-size: 1em; }
