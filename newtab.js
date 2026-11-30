@@ -1005,6 +1005,21 @@ function clockList(w) {
   if (!list.length) list.push({ region: "", tz: c.tz });
   return list;
 }
+// Clock text is drawn as one fixed-width cell per glyph, so the box never changes size when digits change,
+// whatever the font (not every font ships `tnum`, and the serif/fallback fonts often do not).
+// Only cells whose character changed are touched; --nd / --ns reserve the width of a full "HH:MM[:SS]" so a
+// 12-hour "9:05" (one digit fewer) does not resize the widget either.
+function setClockText(el, text, seconds) {
+  const chars = [...text];
+  const cls = (ch) => (/\p{Nd}/u.test(ch) ? "d" : /\s/.test(ch) ? "sp" : "sep");
+  const kids = el.children;
+  const same = kids.length === chars.length && chars.every((ch, i) => kids[i].className === cls(ch));
+  if (same) chars.forEach((ch, i) => { if (kids[i].textContent !== ch) kids[i].textContent = ch; });
+  else el.replaceChildren(...chars.map((ch) => { const s = document.createElement("span"); s.className = cls(ch); s.textContent = ch; return s; }));
+  el.style.setProperty("--nd", seconds ? 6 : 4);
+  el.style.setProperty("--ns", seconds ? 2 : 1);
+  el.setAttribute("aria-label", text);
+}
 function tick() {
   clearTimeout(clockTimer);
   const s = S(), c = s.clock, now = new Date();
@@ -1032,7 +1047,7 @@ function tick() {
       t.hidden = !c.show; d.hidden = !s.date.show;
       if (c.show) {
         const p = clockParts(now, tz);
-        $(".ct", t).textContent = p.text;
+        setClockText($(".ct", t), p.text, c.seconds);
         $(".cp", t).textContent = c.hour12 && c.ampm ? p.period : "";
       }
       if (s.date.show) d.textContent = dateText(now, tz);
