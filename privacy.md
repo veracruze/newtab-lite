@@ -1,6 +1,6 @@
 # Privacy Policy for Newtab Lite
 
-_Last updated: 1 December 2026 (version 0.5.2)_
+_Last updated: 2 December 2026 (version 0.5.3)_
 
 **Newtab Lite** does not run analytics, tracking, or advertising, has no accounts, and does not operate any developer-owned backend servers. Nothing is ever sent to the developer, and no data is sold or shared for advertising.
 
@@ -33,6 +33,8 @@ Your browser makes direct requests to the third-party services below. They are o
    * With the Bonjourr and DuckDuckGo options, if the service has no icon, the extension falls back to requesting `/favicon.ico` directly from the linked site, which reveals your browser's IP address to that site, as visiting it would.
 
    * You can change **Icon source** in **Settings → Quick links**.
+
+3. **Wallpaper link** — only if you set **Background → Image link** and enter an address: your browser requests that image directly from the address you entered, which reveals your IP address to that host as visiting it would. Uploaded wallpaper images stay on your device and are never sent anywhere.
 
 No other external requests are made. Newtab Lite does not read your browsing history, open tabs, or bookmarks.
 
