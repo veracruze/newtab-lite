@@ -25,6 +25,23 @@
 //    and per-collection tiles.
 
 const KEY = "state", IMG = "bgImage", WKEY = "weather";
+// ---- no first-paint hiccup -------------------------------------------------------------------------------
+// storage.local is async, so the first frame would show default colours and an empty stage. The few look values
+// that decide the first frame are mirrored into localStorage (synchronous) and applied right here; widgets stay
+// hidden (html:not([data-ready]) in the CSS) until the real state is rendered and the wallpaper has decoded.
+const EARLY = "nl-early";
+let earlyJson = "";
+(() => {
+  try {
+    const e = JSON.parse(localStorage.getItem(EARLY) || "null");
+    if (e) {
+      document.documentElement.dataset.theme = !e.theme || e.theme === "auto"
+        ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : e.theme;
+      if (e.bg === "color" && /^#[0-9a-f]{6}$/i.test(e.color)) document.body.style.backgroundColor = e.color;
+    }
+  } catch { /* first run, or storage blocked */ }
+  setTimeout(() => { document.documentElement.dataset.ready = "1"; }, 2000); // never stay hidden if startup fails
+})();
 const ICON_SERVICE = "https://services.bonjourr.fr/favicon/blob/"; // Bonjourr's favicon-fetcher service
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -57,7 +74,7 @@ const DEFAULT_SETTINGS = () => ({
   greeting: { show: true, name: "", custom: false, texts: { morning: "", afternoon: "", evening: "", night: "" }, locale: "en-US", localeCustom: "en-US" },
   weather: { show: true, mode: "city", city: "", unit: "metric", forecast: true, feels: true, symbol: false, locale: "en-US", localeCustom: "en-US" },
   links: { show: true, labels: true, newTab: false, icons: "auto", radius: 1.1 },
-  look: { theme: "auto", bg: "none", color: "#1c1c1f", dim: 30, blur: 0, accent: "", font: "sans", scale: 100, greetingSize: 100, weatherSize: 100, calendarSize: 100, linksSize: 100, css: "" },
+  look: { theme: "auto", bg: "none", bgLink: "", color: "#1c1c1f", dim: 30, blur: 0, accent: "", font: "sans", scale: 100, greetingSize: 100, weatherSize: 100, calendarSize: 100, linksSize: 100, css: "" },
 });
 
 // items = [ {id, type:"link", title, url} | {id, type:"group", title, entries:[{kind:"link"|"heading"|"sep", ...}]} ]
@@ -176,11 +193,12 @@ const SCHEMA = [
   ] },
   { title: "Appearance", items: [
     { k: "look.theme", t: "select", l: "Theme", o: [["auto", "Follow the browser"], ["light", "Light"], ["dark", "Dark"]] },
-    { k: "look.bg", t: "select", l: "Background", o: [["none", "Transparent (browser theme)"], ["color", "Colour"], ["image", "Image"]] },
+    { k: "look.bg", t: "select", l: "Background", o: [["none", "Transparent (browser theme)"], ["color", "Colour"], ["image", "Image (not exported)"], ["link", "Image link (exported)"]] },
     { k: "look.color", t: "color", l: "Background colour", if: (s) => s.look.bg === "color" },
     { t: "image", l: "Background image", if: (s) => s.look.bg === "image" },
-    { k: "look.dim", t: "range", l: "Image dimming", min: 0, max: 90, unit: "%", if: (s) => s.look.bg === "image" },
-    { k: "look.blur", t: "range", l: "Image blur", min: 0, max: 40, unit: "px", if: (s) => s.look.bg === "image" },
+    { k: "look.bgLink", t: "text", l: "Image address", ph: "https://example.com/wallpaper.jpg", if: (s) => s.look.bg === "link", fix: (v) => normUrl(v) || "" },
+    { k: "look.dim", t: "range", l: "Image dimming", min: 0, max: 90, unit: "%", if: (s) => s.look.bg === "image" || s.look.bg === "link" },
+    { k: "look.blur", t: "range", l: "Image blur", min: 0, max: 40, unit: "px", if: (s) => s.look.bg === "image" || s.look.bg === "link" },
     { k: "look.accent", t: "color", l: "Accent colour (empty = system accent)", reset: true },
     { k: "look.font", t: "select", l: "Font", o: [["sans", "Sans-serif"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]] },
     { k: "clock.size", t: "range", l: "Clock size", min: 50, max: 200, unit: "%", if: (s) => s.clock.show },
@@ -420,13 +438,23 @@ const stringifyEntries = (entries) => entries.map((e) =>
 
 // ---- state and storage ----------------------------------------------------------------------------
 let state = sanitize(null);
-let bgImage = "";
+let bgImage = "";   // data URL as stored
+let bgUrl = "";     // what CSS uses: a blob: URL made once, so slider drags don't re-parse a multi-MB data URL
+async function setBg(v) {
+  bgImage = v;
+  if (bgUrl.startsWith("blob:")) URL.revokeObjectURL(bgUrl);
+  bgUrl = v;
+  if (!v) return;
+  try { bgUrl = URL.createObjectURL(await (await fetch(v)).blob()); } catch { /* keep the data URL */ }
+}
 let lastJson = "";
 let wCache = {}; // weather cache: key -> data, kept in memory so parallel widgets never race on storage
 const S = () => state.settings;
 const save = async () => { lastJson = JSON.stringify(state); await browser.storage.local.set({ [KEY]: state }); };
 let saveTimer = 0;
-const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 250); };
+const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; save(); }, 250); };
+// a change made in the last 250 ms before the tab closes or navigates away is flushed instead of lost
+addEventListener("pagehide", () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; save(); } });
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } };
 const widgetById = (id) => state.widgets.find((w) => w.id === id);
 const widgetsOf = (type) => state.widgets.filter((w) => w.type === type);
@@ -936,6 +964,14 @@ function renderWidgetsBlock() {
 
 // ---- clock, date, greeting ---------------------------------------------------------------------------
 let clockTimer = 0;
+// Intl formatters are costly to construct and the clocks ask for the same ones every second: cache them.
+const dtfCache = new Map();
+const dtf = (loc, o) => {
+  const k = loc + "|" + JSON.stringify(o);
+  let f = dtfCache.get(k);
+  if (!f) dtfCache.set(k, f = new Intl.DateTimeFormat(loc, o));
+  return f;
+};
 // Resolve a zone to something Intl can format: an IANA name as is, a fixed offset as UTC on a shifted instant.
 function inZone(now, tz) {
   const off = tz && tz !== "auto" ? parseOffset(tz) : null;
@@ -944,14 +980,25 @@ function inZone(now, tz) {
   return { date: now, zone: undefined };
 }
 // A Date whose local getters read the wall-clock time of `tz` (what strftime-style tokens need).
-// en-US here is only an internal parsing format, never shown.
-const zoned = (now, tz) => { const z = inZone(now, tz); return z.zone ? new Date(z.date.toLocaleString("en-US", { timeZone: z.zone })) : now; };
+// The zone's numeric fields come from formatToParts (no locale-string parsing). The date is built at noon, which
+// never falls into the local DST gap, and getHours() is overridden with the zone's real hour for the greeting.
+const zoned = (now, tz) => {
+  const z = inZone(now, tz);
+  if (!z.zone) return now;
+  const p = {};
+  for (const x of dtf("en-US", { timeZone: z.zone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" }).formatToParts(z.date)) p[x.type] = +x.value;
+  const d = new Date(p.year, p.month - 1, p.day, 12);
+  d.setFullYear(p.year); // years 0-99 would otherwise be read as 1900-1999
+  const hr = p.hour % 24;
+  d.getHours = () => hr;
+  return d;
+};
 function clockParts(now, tz) {
   const c = S().clock, z = inZone(now, tz);
   const o = { hour: c.hour12 ? "numeric" : "2-digit", minute: "2-digit", hour12: c.hour12 };
   if (c.seconds) o.second = "2-digit";
   if (z.zone) o.timeZone = z.zone;
-  const parts = new Intl.DateTimeFormat(localeOf("clock"), o).formatToParts(z.date);
+  const parts = dtf(localeOf("clock"), o).formatToParts(z.date);
   return {
     text: parts.filter((p) => p.type !== "dayPeriod").map((p) => p.value).join("").trim(),
     period: parts.find((p) => p.type === "dayPeriod")?.value || "",
@@ -978,7 +1025,7 @@ function isoWeek(d) {
 const strftime = (d, f) => f.replace(/%([a-zA-Z%])/g, (m, t) => (t === "%" ? "%" : TOKENS[t] ? String(TOKENS[t](d)) : m));
 function dateText(now, tz) {
   const d = S().date, z = inZone(now, tz), loc = localeOf("clock");
-  const f = (o) => new Intl.DateTimeFormat(loc, z.zone ? { ...o, timeZone: z.zone } : o).format(z.date);
+  const f = (o) => dtf(loc, z.zone ? { ...o, timeZone: z.zone } : o).format(z.date);
   const wd = f({ weekday: "long" }), day = f({ day: "numeric" }), m = f({ month: "long" });
   switch (d.format) {
     case "eu": return `${wd} ${day} ${m}`;
@@ -1124,7 +1171,7 @@ function renderCalendar(w) {
     });
     return b;
   };
-  const title = h("button", "cal-title" + (off ? " off" : ""), new Intl.DateTimeFormat(loc, { month: "long", year: "numeric" }).format(first));
+  const title = h("button", "cal-title" + (off ? " off" : ""), dtf(loc, { month: "long", year: "numeric" }).format(first));
   title.type = "button"; title.dir = "auto";
   title.title = off ? "Back to today" : "Current month";
   title.addEventListener("click", () => { if (off) { calView.delete(w.id); renderCalendar(w); scheduleFit(); } });
@@ -1132,7 +1179,7 @@ function renderCalendar(w) {
 
   const grid = h("div", "cal-grid" + (w.opts.weekNums ? " wn" : ""));
   if (w.opts.weekNums) grid.append(h("span", "cal-dow", "#"));
-  const dowFmt = new Intl.DateTimeFormat(loc, { weekday: "short" });
+  const dowFmt = dtf(loc, { weekday: "short" });
   for (let i = 0; i < 7; i++) {
     const ref = new Date(2024, 0, 7 + ((ws + i) % 7)); // 7 Jan 2024 was a Sunday
     grid.append(h("span", "cal-dow", dowFmt.format(ref)));
@@ -1166,7 +1213,7 @@ async function geocode(name, lang) {
   u.searchParams.set("name", name);
   u.searchParams.set("count", "1");
   u.searchParams.set("language", lang); // explicit choice, English by default — never the browser language
-  const r = await fetch(u);
+  const r = await fetch(u, { signal: AbortSignal.timeout(10000) }); // never hang on a dead connection
   if (!r.ok) throw new Error("geocoding " + r.status);
   const hit = (await r.json()).results?.[0];
   if (!hit) throw new Error("city not found");
@@ -1187,7 +1234,7 @@ async function fetchWeather(cfg, key, lang) {
   u.searchParams.set("forecast_days", "4");
   u.searchParams.set("timezone", "auto");
   u.searchParams.set("temperature_unit", cfg.unit === "imperial" ? "fahrenheit" : "celsius");
-  const r = await fetch(u);
+  const r = await fetch(u, { signal: AbortSignal.timeout(10000) }); // never hang on a dead connection
   if (!r.ok) throw new Error("forecast " + r.status);
   const j = await r.json();
   return {
@@ -1223,7 +1270,7 @@ function renderWeather(w, d) {
   const kids = [now, desc];
   if (cfg.forecast) {
     const fc = h("div", "w-forecast");
-    const dayFmt = new Intl.DateTimeFormat(loc, { weekday: "short" });
+    const dayFmt = dtf(loc, { weekday: "short" });
     for (const day of d.daily.slice(1, 4)) {
       const cell = h("div", "w-day");
       cell.append(h("span", "", dayFmt.format(new Date(day.date + "T12:00"))), svgIcon(wmo(day.code)[1]), h("span", "", `${temp(day.max)} / ${temp(day.min)}`));
@@ -1341,7 +1388,23 @@ function entryNode(e) {
   a.append(favicon(e.url, e.title), span);
   return a;
 }
-function closePopup() { popup.hidden = true; popup.replaceChildren(); popupFor = null; popupWidget = null; }
+function closePopup() {
+  // keyboard users: hand focus back to the group tile that opened the menu
+  const tile = popupFor && popup.contains(document.activeElement) ? $(`li.outer[data-id="${CSS.escape(popupFor)}"] .tile`) : null;
+  popup.hidden = true; popup.replaceChildren(); popupFor = null; popupWidget = null;
+  tile?.focus();
+}
+popup.addEventListener("keydown", (e) => {
+  const items = [...popup.querySelectorAll("a.plink")];
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement);
+  const n = e.key === "ArrowDown" ? (i + 1) % items.length
+    : e.key === "ArrowUp" ? (i - 1 + items.length) % items.length
+    : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
+  if (n < 0) return;
+  e.preventDefault();
+  items[n].focus();
+});
 function togglePopup(item, li, w) {
   if (popupFor === item.id) return closePopup();
   popup.replaceChildren(...item.entries.map(entryNode));
@@ -1534,13 +1597,18 @@ $("#btnEdit").addEventListener("click", () => setEditing(!editing));
 // ---- appearance ------------------------------------------------------------------------------------------
 const customSheet = new CSSStyleSheet();
 document.adoptedStyleSheets = [customSheet];
-const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+// A fresh MediaQueryList is read on every resolve: a list created at startup goes stale when the page sits in
+// bfcache while something (e.g. a per-site prefers-color-scheme override in userChrome) flips the tab's scheme.
+const darkMQ = () => matchMedia("(prefers-color-scheme: dark)");
+const darkQuery = darkMQ();
 function applyLook() {
   const l = S().look, root = document.documentElement;
   // Blur fix: resolve the theme here and write it explicitly, so restored (bfcache) pages
   // never keep a stale light-dark() resolution with a white glow on a dark backdrop.
-  root.dataset.theme = l.theme === "auto" ? (darkQuery.matches ? "dark" : "light") : l.theme;
+  root.dataset.theme = l.theme === "auto" ? (darkMQ().matches ? "dark" : "light") : l.theme;
   root.dataset.font = l.font;
+  const early = JSON.stringify({ theme: l.theme, bg: l.bg, color: l.color });
+  if (early !== earlyJson) { earlyJson = early; try { localStorage.setItem(EARLY, early); } catch { /* storage blocked */ } }
   root.style.setProperty("--scale", String(l.scale / 100));
   root.style.setProperty("--greet-k", String(l.greetingSize / 100));
   root.style.setProperty("--weather-k", String(l.weatherSize / 100));
@@ -1553,8 +1621,9 @@ function applyLook() {
   } else { root.style.removeProperty("--accent"); root.style.removeProperty("--accent-fg"); }
   const bg = $("#bg"), dim = $("#dim");
   document.body.style.backgroundColor = l.bg === "color" ? l.color : "";
-  const img = l.bg === "image" && bgImage;
-  bg.style.backgroundImage = img ? `url("${bgImage}")` : "none";
+  const src = l.bg === "image" ? bgUrl : l.bg === "link" ? l.bgLink : "";
+  const img = !!src;
+  bg.style.backgroundImage = img ? `url("${src}")` : "none";
   // Blur fix: no permanent scale transform on a full-viewport fixed layer; only scale while blurring.
   bg.style.filter = img && l.blur ? `blur(${l.blur}px)` : "none";
   bg.style.transform = img && l.blur ? "scale(1.06)" : "none";
@@ -1562,7 +1631,17 @@ function applyLook() {
   try { customSheet.replaceSync(l.css); } catch { customSheet.replaceSync(""); }
   scheduleFit();
 }
-darkQuery.addEventListener("change", () => { if (S().look.theme === "auto") applyLook(); });
+// Re-resolve the scheme only; a full applyLook() is needed just when the resolved theme actually differs.
+const syncTheme = () => {
+  if (S().look.theme !== "auto") return;
+  const want = darkMQ().matches ? "dark" : "light";
+  if (document.documentElement.dataset.theme !== want) applyLook();
+};
+darkQuery.addEventListener("change", syncTheme);
+// Back/forward restores never fire "change" for the scheme the page missed while frozen, so re-resolve then
+// (twice: an override reset by the browser can land a moment after pageshow).
+addEventListener("pageshow", () => { syncTheme(); setTimeout(syncTheme, 300); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTheme(); });
 
 // ---- settings panel ---------------------------------------------------------------------------------------
 const panel = $("#settings"), rows = [];
@@ -1652,7 +1731,7 @@ function control(it) {
     const line = h("div", "line"), pickBtn = h("button", "btn", "Choose image…"), clear = h("button", "btn", "Remove");
     pickBtn.type = clear.type = "button";
     pickBtn.addEventListener("click", () => $("#fileImage").click());
-    clear.addEventListener("click", async () => { bgImage = ""; await browser.storage.local.remove(IMG); applyLook(); });
+    clear.addEventListener("click", async () => { await setBg(""); await browser.storage.local.remove(IMG); applyLook(); });
     line.append(pickBtn, clear);
     row.append(line);
   } else if (it.t === "seg") {
@@ -1700,8 +1779,9 @@ $("#fileImage").addEventListener("change", async (e) => {
   const err = $("#setError");
   if (f.size > 8 * 1024 * 1024) { err.textContent = "That image is over 8 MB."; err.hidden = false; return; }
   err.hidden = true;
-  bgImage = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f); });
-  await browser.storage.local.set({ [IMG]: bgImage });
+  const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f); });
+  await setBg(data);
+  await browser.storage.local.set({ [IMG]: data });
   applyLook();
 });
 function exportData() {
@@ -1733,7 +1813,7 @@ $("#fileImport").addEventListener("change", async (e) => {
 async function resetAll() {
   if (!confirm("Reset all settings and links?")) return;
   state = sanitize(null);
-  bgImage = "";
+  await setBg("");
   wCache = {};
   calView.clear();
   await browser.storage.local.remove([IMG, WKEY]);
@@ -1754,7 +1834,7 @@ document.addEventListener("pointerdown", (e) => { // click outside the panel clo
 });
 // Blur fix: returning from a followed link (often via bfcache) re-applies theme, clock and weather,
 // flushing any stale raster/styles the browser kept for the page.
-function wake() { applyLook(); tick(); loadAllWeather(); scheduleFit(); }
+function wake() { syncTheme(); tick(); loadAllWeather(); scheduleFit(); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 addEventListener("pageshow", (e) => { if (e.persisted) { renderWidgets(); } wake(); });
 addEventListener("focus", wake);
@@ -1776,11 +1856,18 @@ browser.storage.onChanged.addListener((changes, area) => {
 (async () => {
   const stored = await browser.storage.local.get([KEY, IMG, WKEY]);
   state = sanitize(stored[KEY]);
-  bgImage = typeof stored[IMG] === "string" ? stored[IMG] : "";
+  await setBg(typeof stored[IMG] === "string" ? stored[IMG] : "");
   const c = stored[WKEY];
   wCache = c && typeof c === "object" ? (c.key && c.now ? { [c.key]: c } : c) : {}; // accept the old single-entry cache
   pruneCache();
   if (!stored[KEY]) await save(); else lastJson = JSON.stringify(state);
   applyAll();
   buildSettings();
+  // wait (briefly) for the wallpaper so it never pops in after the widgets
+  const L = S().look, src = L.bg === "image" ? bgUrl : L.bg === "link" ? L.bgLink : "";
+  if (src) {
+    try { const im = new Image(); im.src = src; await Promise.race([im.decode(), new Promise((r) => setTimeout(r, 800))]); }
+    catch { /* broken link: show the page anyway */ }
+  }
+  requestAnimationFrame(() => { document.documentElement.dataset.ready = "1"; });
 })();
