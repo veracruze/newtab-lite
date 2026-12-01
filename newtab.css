@@ -183,7 +183,7 @@ body.editing .rm { display: grid; }
 .mini .icon.letter { font-size: .62em; font-weight: 600; background: color-mix(in srgb, var(--ink) 14%, transparent); color: var(--ink); }
 .label {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
-  box-sizing: border-box; width: 100%; margin-top: .4em; padding: 0 2px;
+  box-sizing: border-box; width: 100%; margin-top: .4em; padding: 0 2px .25em; margin-bottom: -.25em; /* overflow:hidden clips at the padding box: this room keeps descenders (g, y, p) from being cut, layout height is unchanged */
   font-size: .85em; font-weight: 300; line-height: 1.2; letter-spacing: -.01em; text-align: center; overflow-wrap: anywhere; color: var(--ink-dim);
 }
 #stage[data-labels="off"] .label { display: none; }
@@ -343,3 +343,7 @@ dialog label { display: grid; gap: 6px; margin-bottom: 12px; font-size: 13px; fo
   .tile, #toolbar, #settings, .overlay, #stage, .cal-nav { transition: none; }
   .outer:hover .tile, .tile:focus-visible, .cal-nav:hover { transform: none; }
 }
+
+/* First paint: widgets stay hidden until newtab.js has rendered the real state and the wallpaper has decoded,
+   so there is no flash of default colours or an empty page (the background colour itself is applied early). */
+html:not([data-ready]) body > * { visibility: hidden; }
