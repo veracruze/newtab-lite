@@ -1879,7 +1879,7 @@ async function loadWeather(w, force) {
     await browser.storage.local.set({ [WKEY]: wCache });
     renderWeather(w, data);
   } catch (err) {
-    console.warn("[newtab-links] weather:", err);
+    console.warn("[newtab-lite] weather:", err);
     if (seq === wSeq.get(w.id) && !cached) weatherMessage(w, cfg.mode === "geo" ? "Location is blocked or unavailable." : "Weather unavailable.", "Check Settings");
   }
 }
@@ -2119,7 +2119,7 @@ let toastTimer = 0;
 const hideToast = () => { const t = $("#toast"); if (t) t.hidden = true; };
 function toast(msg, undo) {
   const t = $("#toast");
-  if (!t) { console.log("[newtab-links]", msg); return; }
+  if (!t) { console.log("[newtab-lite]", msg); return; }
   t.replaceChildren(h("span", "", msg));
   if (undo) {
     const b = h("button", "btn", "Undo");
@@ -2438,7 +2438,7 @@ if (fileImage) {
 function exportData() {
   const a = h("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: "application/json" }));
-  a.download = "newtab-links.json";
+  a.download = "newtab-lite.json";
   document.body.append(a);
   a.click();
   a.remove();
@@ -2641,6 +2641,7 @@ function diag(msg, detail) {
   document.documentElement.dataset.ready = "1";
 }
 function selfTest() {
+  const dirtyBefore = presetDirty;
   const out = [];
   const add = (test, pass, info) => out.push({ test, result: pass ? "PASS" : "FAIL", info: info || "" });
   const L = S().layout;
@@ -2734,6 +2735,8 @@ function selfTest() {
   add("preview fits beside panel", left >= 27.5 && right <= de.clientWidth - (panel ? panel.offsetWidth : 392) - 27.5,
     "x " + left.toFixed(1) + "→" + right.toFixed(1));
 
+  presetDirty = dirtyBefore;
+  renderPresets();
   const fail = out.filter((r) => r.result === "FAIL").length;
   console.table(out);
   console.log(fail ? fail + " FAILED" : "All " + out.length + " checks passed");
@@ -2815,14 +2818,14 @@ browser.storage.onChanged.addListener((changes, area) => {
       const cs = getComputedStyle(stage);
       if (cs.display !== "grid") {
         diag("newtab.css did not load correctly.", "#stage computes to display:" + cs.display + " instead of grid. Replace newtab.css with the clean file and reload.");
-      } else {
+      } else if (location.hash === "#selftest") {
         const r = selfTest();
         if (r.fail) diag(r.fail + " self-test check(s) failed.", "Open the console for the table, or run __newtabTest() again.");
         else { const d = $("#diag"); if (d) d.remove(); }
       }
     });
   } catch (err) {
-    console.error("[newtab-links] startup failed:", err);
+    console.error("[newtab-lite] startup failed:", err);
     diag("newtab.js failed during startup.", String((err && err.message) || err));
   }
 })();
