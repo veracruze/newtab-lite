@@ -1,34 +1,5 @@
 "use strict";
-// Newtab Links: a lightweight Bonjourr-style new tab. Original code; the ideas (grid-area layout with
-// 1/2/3 column presets and per-widget alignment, hourly weather cache, greeting by time of day) follow Bonjourr (GPL-3).
-//
-// v0.5.0:
-//  * The page never scrolls: rows are measured and the whole grid is resized (--fit) so any number of
-//    added rows fits the viewport.
-//  * Greeting overlay: any clock / weather / links / calendar widget can carry the greeting inside its
-//    own cell ("Show greeting here"), using the standalone Greeting options.
-//  * Calendar widget: month view with prev / next / back-to-today, locale-aware weekday and month names,
-//    optional week numbers and Monday / Sunday / language-default week start.
-//  * Localization: explicit language selects for Clock & date, Greeting and Weather (English by default,
-//    never auto-assigned from the browser), plus a custom BCP-47 tag option. Calendar follows the clock language.
-//
-// v0.4.2:
-//  * Link tiles are always bare favicons (Bonjourr with backgrounds off); folders keep their translucent
-//    blurred look.
-// v0.4.1:
-//  * Favicons work like Bonjourr's: default source is Bonjourr's own icon service
-//    (https://services.bonjourr.fr/favicon/blob/), per-source timeout + retry, then a letter fallback.
-// v0.4:
-//  * Blur fix: resolved theme written to <html data-theme> from JS, #bg only scaled while blurred,
-//    look/clock/weather re-applied on pageshow (incl. bfcache) and focus.
-//  * Widgets are instances on a 1-8 row x 1-3 column grid with per-clock time zones, per-weather cities
-//    and per-collection tiles.
-
 const KEY = "state", IMG = "bgImage", WKEY = "weather";
-// ---- no first-paint hiccup -------------------------------------------------------------------------------
-// storage.local is async, so the first frame would show default colours and an empty stage. The few look values
-// that decide the first frame are mirrored into localStorage (synchronous) and applied right here; widgets stay
-// hidden (html:not([data-ready]) in the CSS) until the real state is rendered and the wallpaper has decoded.
 const EARLY = "nl-early";
 let earlyJson = "";
 (() => {
@@ -39,10 +10,11 @@ let earlyJson = "";
         ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : e.theme;
       if (e.bg === "color" && /^#[0-9a-f]{6}$/i.test(e.color)) document.body.style.backgroundColor = e.color;
     }
-  } catch { /* first run, or storage blocked */ }
-  setTimeout(() => { document.documentElement.dataset.ready = "1"; }, 2000); // never stay hidden if startup fails
+  } catch (err) { /* first run */ }
+  setTimeout(() => { document.documentElement.dataset.ready = "1"; }, 2000);
 })();
-const ICON_SERVICE = "https://services.bonjourr.fr/favicon/blob/"; // Bonjourr's favicon-fetcher service
+
+const ICON_SERVICE = "https://services.bonjourr.fr/favicon/blob/";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const h = (tag, cls, text) => {
@@ -51,20 +23,24 @@ const h = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
-const uid = () => crypto.randomUUID();
-const get = (o, p) => p.split(".").reduce((a, k) => a?.[k], o);
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : "id-" + Math.random().toString(36).slice(2) + Date.now().toString(36));
+const get = (o, p) => p.split(".").reduce((a, k) => (a == null ? a : a[k]), o);
 const set = (o, p, v) => { const ks = p.split("."), last = ks.pop(); ks.reduce((a, k) => a[k], o)[last] = v; };
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const normName = (s) => String(s || "").trim().toLowerCase();
 
-// ---- model --------------------------------------------------------------------------------------
 const TYPES = ["time", "greeting", "weather", "links", "calendar"];
 const TYPE_NAMES = { time: "Clock & date", greeting: "Greeting", weather: "Weather", links: "Quick links", calendar: "Calendar" };
-const MAX_ROWS = 8, MAX_WIDGETS = 16;
+const MAX_ROWS = 8, MAX_WIDGETS = 16, MAX_PRESETS = 12;
 const SHORT = { time: "Clock", greeting: "Greeting", weather: "Weather", links: "Links", calendar: "Calendar" };
-const CELL = { time: "T", greeting: "G", weather: "W", links: "L", calendar: "C" }; // letters in the position picker
+const CELL = { time: "T", greeting: "G", weather: "W", links: "L", calendar: "C" };
 const A = ["start", "center", "end"];
+const ORIENTS = ["landscape", "portrait"];
+const SIZE_KEYS = ["look.scale", "look.greetingSize", "look.weatherSize", "look.calendarSize", "look.linksSize", "clock.size"];
+const SHOW_KEYS = ["clock.show", "date.show", "greeting.show", "weather.show", "links.show"];
 
 const DEFAULT_SETTINGS = () => ({
-  layout: { cols: 1, rows: 4, width: 1800, gap: 100, rowHeight: 100 }, // px page width; gap/rowHeight = % of default
+  layout: { cols: 1, rows: 4, width: 100, gap: 100, rowHeight: 100 },
   clock: { show: true, seconds: false, hour12: false, ampm: true, tz: "auto", size: 100, world: false, locale: "en-US", localeCustom: "en-US" },
   world: [
     { region: "Istanbul", tz: "Europe/Istanbul" }, { region: "Petersburg", tz: "Europe/Moscow" },
@@ -77,7 +53,6 @@ const DEFAULT_SETTINGS = () => ({
   look: { theme: "auto", bg: "none", bgLink: "", color: "#1c1c1f", dim: 30, blur: 0, accent: "", font: "sans", scale: 100, greetingSize: 100, weatherSize: 100, calendarSize: 100, linksSize: 100, css: "" },
 });
 
-// items = [ {id, type:"link", title, url} | {id, type:"group", title, entries:[{kind:"link"|"heading"|"sep", ...}]} ]
 const DEFAULT_ITEMS = () => [
   { id: uid(), type: "link", title: "Mozilla", url: "https://www.mozilla.org/" },
   {
@@ -98,32 +73,36 @@ const defaultOpts = (type) =>
   type === "calendar" ? { weekStart: "auto", weekNums: false } : {};
 
 const DEFAULT_WIDGETS = () => TYPES.map((type, i) => ({
-  id: uid(), type, pos: [i, 0], size: [1, 1], greet: false,
+  id: uid(), type, on: true, pos: [i, 0], size: [1, 1], greet: false,
   align: { h: "center", v: "center", t: "center" },
   opts: defaultOpts(type),
   ...(type === "links" ? { items: DEFAULT_ITEMS() } : {}),
 }));
 
 const tzCache = new Map();
-const tzOk = (tz) => { if (!tzCache.has(tz)) { try { new Intl.DateTimeFormat(undefined, { timeZone: tz }); tzCache.set(tz, true); } catch { tzCache.set(tz, false); } } return tzCache.get(tz); };
-// Offsets such as "UTC+3", "GMT-5", "+05:30" or "-0330" are accepted next to IANA names and stored as "UTC+03:00".
+const tzOk = (tz) => {
+  if (!tzCache.has(tz)) {
+    try { new Intl.DateTimeFormat(undefined, { timeZone: tz }); tzCache.set(tz, true); }
+    catch (err) { tzCache.set(tz, false); }
+  }
+  return tzCache.get(tz);
+};
 const OFFSET = /^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?([0-5]\d))?$/i;
 function parseOffset(v) {
   const m = OFFSET.exec(String(v).trim());
   if (!m) return null;
   const hh = +m[2], mm = +(m[3] || 0);
   if (hh > 14 || (hh === 14 && mm)) return null;
-  return { min: (m[1] === "-" ? -1 : 1) * (hh * 60 + mm), label: `UTC${m[1]}${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}` };
+  return { min: (m[1] === "-" ? -1 : 1) * (hh * 60 + mm), label: "UTC" + m[1] + String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0") };
 }
 const fixTz = (fallback) => (v) => {
   v = String(v).trim();
   if (!v) return fallback;
   if (v === "auto") return v;
-  if (/^(?:UTC|GMT)?\s*[+-]/i.test(v)) return parseOffset(v)?.label || fallback; // looks like an offset: it must be a valid one
+  if (/^(?:UTC|GMT)?\s*[+-]/i.test(v)) { const o = parseOffset(v); return o ? o.label : fallback; }
   return tzOk(v) ? v : fallback;
 };
 
-// ---- localization: explicit languages, English first, never auto-assigned -------------------------
 const LOCALES = [
   ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["tr", "Türkçe"], ["de", "Deutsch"],
   ["fr", "Français"], ["es", "Español"], ["it", "Italiano"], ["pt-BR", "Português (Brasil)"],
@@ -135,7 +114,6 @@ const LOCALES = [
 ];
 const LOCALE_OPTS = [...LOCALES, ["custom", "Custom…"]];
 
-// g = [morning, afternoon, evening, night, sweet dreams]; w = weather conditions; feels / hi / lo for the details line.
 const L10N = {
   en: { g: ["Good morning", "Good afternoon", "Good evening", "Good night", "Sweet dreams"], w: { clear: "Clear", mostly: "Mostly clear", partly: "Partly cloudy", overcast: "Overcast", fog: "Fog", drizzle: "Drizzle", rain: "Rain", freezing: "Freezing rain", snow: "Snow", showers: "Showers", snowshowers: "Snow showers", storm: "Thunderstorm", cloudy: "Cloudy" }, feels: "feels like", hi: "H", lo: "L" },
   tr: { g: ["Günaydın", "İyi günler", "İyi akşamlar", "İyi geceler", "Tatlı rüyalar"], w: { clear: "Açık", mostly: "Az bulutlu", partly: "Parçalı bulutlu", overcast: "Kapalı", fog: "Sis", drizzle: "Çiseleme", rain: "Yağmur", freezing: "Dondurucu yağmur", snow: "Kar", showers: "Sağanak", snowshowers: "Kar sağanağı", storm: "Gök gürültülü fırtına", cloudy: "Bulutlu" }, feels: "hissedilen", hi: "Y", lo: "D" },
@@ -172,25 +150,24 @@ const fixLocale = (v) => {
   try {
     const c = Intl.getCanonicalLocales(v)[0];
     return c && Intl.DateTimeFormat.supportedLocalesOf([c]).length ? c : "en-US";
-  } catch { return "en-US"; }
+  } catch (err) { return "en-US"; }
 };
-// English first: the stored choice is used as-is; nothing ever reads navigator.language for display.
 const localeOf = (domain) => {
   const d = S()[domain];
   return d.locale === "custom" ? (d.localeCustom || "en-US") : d.locale;
 };
 
-// ---- settings schema: the settings panel, validation and defaults all come from this --------------
+const RAIL = [
+  { k: "layout.cols", t: "seg", l: "Columns", o: [[1, "1"], [2, "2"], [3, "3"]] },
+  { k: "layout.rows", t: "range", l: "Rows", min: 1, max: MAX_ROWS, unit: "" },
+  { k: "layout.width", t: "range", l: "Width", min: 30, max: 100, unit: "%" },
+  { k: "layout.rowHeight", t: "range", l: "Height", min: 30, max: 100, unit: "%" },
+  { k: "layout.gap", t: "range", l: "Spacing", min: 0, max: 200, unit: "%" },
+  { k: "look.scale", t: "range", l: "UI size", min: 70, max: 150, unit: "%" },
+  { k: "clock.size", t: "range", l: "Clock", min: 50, max: 500, unit: "%" },
+  { k: "links.radius", t: "range", l: "Corners", min: 0, max: 2, step: 0.1, unit: "em" },
+];
 const SCHEMA = [
-  { title: "Layout", items: [
-    { k: "layout.cols", t: "seg", l: "Columns", o: [[1, "1"], [2, "2"], [3, "3"]] },
-    { k: "layout.rows", t: "range", l: "Rows", min: 1, max: MAX_ROWS, unit: "" },
-    { k: "layout.width", t: "range", l: "Page width", min: 600, max: 3000, unit: "px" },
-    { k: "layout.gap", t: "range", l: "Spacing", min: 0, max: 200, unit: "%" },
-    { k: "layout.rowHeight", t: "range", l: "Row height", min: 50, max: 200, unit: "%" },
-    { k: "look.scale", t: "range", l: "Interface size", min: 70, max: 150, unit: "%" },
-    { t: "button", l: "Reset layout", run: () => resetLayout() },
-  ] },
   { title: "Appearance", items: [
     { k: "look.theme", t: "select", l: "Theme", o: [["auto", "Follow the browser"], ["light", "Light"], ["dark", "Dark"]] },
     { k: "look.bg", t: "select", l: "Background", o: [["none", "Transparent (browser theme)"], ["color", "Colour"], ["image", "Image (not exported)"], ["link", "Image link (exported)"]] },
@@ -201,15 +178,14 @@ const SCHEMA = [
     { k: "look.blur", t: "range", l: "Image blur", min: 0, max: 40, unit: "px", if: (s) => s.look.bg === "image" || s.look.bg === "link" },
     { k: "look.accent", t: "color", l: "Accent colour (empty = system accent)", reset: true },
     { k: "look.font", t: "select", l: "Font", o: [["sans", "Sans-serif"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]] },
-    { k: "clock.size", t: "range", l: "Clock size", min: 50, max: 200, unit: "%", if: (s) => s.clock.show },
     { k: "look.greetingSize", t: "range", l: "Greeting size", min: 50, max: 200, unit: "%" },
     { k: "look.weatherSize", t: "range", l: "Weather size", min: 50, max: 200, unit: "%" },
     { k: "look.calendarSize", t: "range", l: "Calendar size", min: 50, max: 150, unit: "%" },
     { k: "look.linksSize", t: "range", l: "Links size", min: 50, max: 200, unit: "%" },
     { k: "look.css", t: "textarea", l: "Custom CSS", ph: ".clock { font-weight: 700; }" },
   ] },
-  // one card per widget instance: position, span, alignment, options, greeting overlay, add / remove
   { title: "Widgets", custom: true, items: [] },
+  { title: "Presets", custom: true, items: [] },
   { title: "Clock & date", items: [
     { k: "clock.show", t: "toggle", l: "Show clocks" },
     { k: "clock.locale", t: "select", l: "Language (time & date)", o: LOCALE_OPTS, if: (s) => s.clock.show || s.date.show },
@@ -221,13 +197,13 @@ const SCHEMA = [
     { k: "clock.world", t: "toggle", l: "World clocks (first one drives the greeting)", if: (s) => s.clock.show },
     ...[0, 1, 2, 3].map((i) => ({
       t: "pair", if: (s) => s.clock.show && s.clock.world,
-      a: { k: `world.${i}.region`, t: "text", l: `Clock ${i + 1}`, ph: "Label" },
-      b: { k: `world.${i}.tz`, t: "text", l: "Time zone (empty = skip)", ph: "Europe/Istanbul or UTC+3", fix: fixTz("") },
+      a: { k: "world." + i + ".region", t: "text", l: "Clock " + (i + 1), ph: "Label" },
+      b: { k: "world." + i + ".tz", t: "text", l: "Time zone (empty = skip)", ph: "Europe/Istanbul or UTC+3", fix: fixTz("") },
     })),
     { k: "date.show", t: "toggle", l: "Show date" },
     { k: "date.format", t: "select", l: "Date format", if: (s) => s.date.show,
       o: [["auto", "Automatic (language default)"], ["eu", "Weekday 5 March"], ["us", "Weekday, March 5"], ["cn", "March 5 Weekday"], ["custom", "Custom"]] },
-    { k: "date.custom", t: "text", l: "Custom format: %a %A %d %e%o %j %V %b %B %m %y %Y", ph: "%A, %B %e", if: (s) => s.date.show && s.date.format === "custom" },
+    { k: "date.custom", t: "text", l: "Custom format: %a %A %d %e %o %j %V %b %B %m %y %Y", ph: "%A, %B %e", if: (s) => s.date.show && s.date.format === "custom" },
   ] },
   { title: "Greeting", items: [
     { k: "greeting.show", t: "toggle", l: "Show greeting" },
@@ -259,17 +235,15 @@ const SCHEMA = [
     { k: "links.labels", t: "toggle", l: "Show names under tiles" },
     { k: "links.newTab", t: "toggle", l: "Open links in a new tab" },
     { k: "links.icons", t: "select", l: "Icon source", o: [["auto", "Bonjourr icon service (best coverage)"], ["ddg", "DuckDuckGo"], ["direct", "Website only (private)"]] },
-    { k: "links.radius", t: "range", l: "Icon corner radius", min: 0, max: 2, step: 0.1, unit: "em" },
   ] },
   { title: "Data", items: [
-    { t: "button", l: "Export settings and links", run: () => exportData() },
+    { t: "button", l: "Export settings, links and presets", run: () => exportData() },
     { t: "button", l: "Import…", run: () => $("#fileImport").click() },
     { t: "button", l: "Reset everything", run: () => resetAll() },
   ] },
 ];
-const controls = () => SCHEMA.flatMap((s) => s.items.flatMap((i) => (i.t === "pair" ? [i.a, i.b] : i.k ? [i] : [])));
+const controls = () => [...RAIL, ...SCHEMA.flatMap((s) => s.items.flatMap((i) => (i.t === "pair" ? [i.a, i.b] : i.k ? [i] : [])))];
 
-// ---- sanitising: everything from storage or an import file goes through here -----------------------
 function pick(def, raw) {
   const out = {};
   for (const k of Object.keys(def)) {
@@ -284,15 +258,22 @@ function pick(def, raw) {
 function sanitizeLayout(l) {
   const num = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
   return {
-    cols: [1, 2, 3].includes(l?.cols) ? l.cols : 1,
-    rows: Number.isInteger(l?.rows) ? Math.min(MAX_ROWS, Math.max(1, l.rows)) : 4,
-    width: num(l?.width, 600, 3000, 1800),
-    gap: num(l?.gap, 0, 200, 100),
-    rowHeight: num(l?.rowHeight, 50, 200, 100),
+    cols: [1, 2, 3].includes(l && l.cols) ? l.cols : 1,
+    rows: Number.isInteger(l && l.rows) ? Math.min(MAX_ROWS, Math.max(1, l.rows)) : 4,
+    width: num(l && l.width, 30, 100, 100),
+    gap: num(l && l.gap, 0, 200, 100),
+    rowHeight: num(l && l.rowHeight, 30, 100, 100),
   };
 }
-// Resolve positions: place each widget's [pos, size] box if it fits, otherwise shrink to 1x1 or find a free cell.
-function packWidgets(ws, L) {
+function clampPlace(q, L) {
+  const rs = Math.max(1, Math.min(L.rows, (q && q.size && q.size[0] | 0) || 1));
+  const cs = Math.max(1, Math.min(L.cols, (q && q.size && q.size[1] | 0) || 1));
+  const r0 = Math.max(0, Math.min(L.rows - rs, (q && q.pos && q.pos[0] | 0) || 0));
+  const c0 = Math.max(0, Math.min(L.cols - cs, (q && q.pos && q.pos[1] | 0) || 0));
+  return { pos: [r0, c0], size: [rs, cs] };
+}
+function packWidgets(ws, L, grow) {
+  if (grow === undefined) grow = true;
   const taken = new Set();
   const inGrid = (p) => Array.isArray(p) && Number.isInteger(p[0]) && p[0] >= 0 && p[0] < L.rows && Number.isInteger(p[1]) && p[1] >= 0 && p[1] < L.cols;
   const boxFree = (r0, c0, rs, cs) => {
@@ -300,33 +281,39 @@ function packWidgets(ws, L) {
     for (let r = r0; r < r0 + rs; r++) for (let c = c0; c < c0 + cs; c++) if (taken.has(r + "," + c)) return false;
     return true;
   };
-  const free = () => { for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) if (!taken.has(r + "," + c)) return [r, c]; return null; };
-  const keep = [];
-  for (const w of ws) {
-    let p = w.pos;
-    let rs = Math.max(1, Math.min(L.rows, w.size?.[0] || 1));
-    let cs = Math.max(1, Math.min(L.cols, w.size?.[1] || 1));
+  const free = () => {
+    for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) if (!taken.has(r + "," + c)) return [r, c];
+    return null;
+  };
+  const orig = [...ws];
+  const active = orig.filter((w) => w.on !== false);
+  const ordered = [...active.filter((w) => inGrid(w.pos)), ...active.filter((w) => !inGrid(w.pos))];
+  for (const w of ordered) {
+    let p = Array.isArray(w.pos) ? [...w.pos] : null;
+    let rs = Math.max(1, Math.min(L.rows, (w.size && w.size[0]) || 1));
+    let cs = Math.max(1, Math.min(L.cols, (w.size && w.size[1]) || 1));
     if (!inGrid(p)) { p = free(); rs = 1; cs = 1; }
     else if (!boxFree(p[0], p[1], rs, cs)) {
       if (boxFree(p[0], p[1], 1, 1)) { rs = 1; cs = 1; }
       else { p = free(); rs = 1; cs = 1; }
     }
-    if (!p && L.rows < MAX_ROWS) { L.rows++; p = free(); rs = 1; cs = 1; }
-    if (!p) continue; // grid is full: drop the overflow rather than crash
+    if (!p && grow && L.rows < MAX_ROWS) { L.rows++; p = free(); rs = 1; cs = 1; }
+    if (!p) { w.on = false; continue; }
     for (let r = p[0]; r < p[0] + rs; r++) for (let c = p[1]; c < p[1] + cs; c++) taken.add(r + "," + c);
     w.pos = p;
     w.size = [rs, cs];
-    keep.push(w);
   }
   ws.length = 0;
-  ws.push(...keep);
+  ws.push(...orig);
 }
-function spanMap(ws, L, visibleOnly = false) {
+function spanMap(ws, L, visibleOnly) {
   const map = new Map();
   for (const w of ws) {
+    if (w.on === false) continue;
+    if (!Array.isArray(w.pos)) continue;
     if (visibleOnly && !widgetShown(w) && !layoutEdit) continue;
-    const [r0, c0] = w.pos;
-    const [rs, cs] = w.size || [1, 1];
+    const r0 = w.pos[0], c0 = w.pos[1];
+    const rs = (w.size && w.size[0]) || 1, cs = (w.size && w.size[1]) || 1;
     map.set(w.id, [r0, Math.min(L.rows - 1, r0 + rs - 1), c0, Math.min(L.cols - 1, c0 + cs - 1)]);
   }
   return map;
@@ -335,14 +322,16 @@ const normUrl = (raw) => {
   raw = String(raw || "").trim();
   if (!raw) return null;
   if (!/^[a-z][a-z0-9+.-]*:/i.test(raw)) raw = "https://" + raw;
-  try { const u = new URL(raw); return u.protocol === "https:" || u.protocol === "http:" ? u.href : null; } catch { return null; }
+  try { const u = new URL(raw); return u.protocol === "https:" || u.protocol === "http:" ? u.href : null; }
+  catch (err) { return null; }
 };
 function sanitizeEntries(list) {
   const out = [];
   for (const e of Array.isArray(list) ? list : []) {
-    if (e?.kind === "sep") out.push({ kind: "sep" });
-    else if (e?.kind === "heading" && e.title) out.push({ kind: "heading", title: String(e.title).slice(0, 80) });
-    else if (e?.kind === "link") {
+    if (!e) continue;
+    if (e.kind === "sep") out.push({ kind: "sep" });
+    else if (e.kind === "heading" && e.title) out.push({ kind: "heading", title: String(e.title).slice(0, 80) });
+    else if (e.kind === "link") {
       const url = normUrl(e.url);
       if (url) out.push({ kind: "link", title: String(e.title || "").slice(0, 80), url });
     }
@@ -352,21 +341,21 @@ function sanitizeEntries(list) {
 function sanitizeItems(list) {
   const items = [];
   for (const it of Array.isArray(list) ? list : []) {
-    const id = String(it?.id || uid()), title = String(it?.title || "").slice(0, 80);
-    if (it?.type === "link") { const url = normUrl(it.url); if (url) items.push({ id, type: "link", title, url }); }
-    else if (it?.type === "group") items.push({ id, type: "group", title, entries: sanitizeEntries(it.entries) });
+    if (!it) continue;
+    const id = String(it.id || uid()), title = String(it.title || "").slice(0, 80);
+    if (it.type === "link") { const url = normUrl(it.url); if (url) items.push({ id, type: "link", title, url }); }
+    else if (it.type === "group") items.push({ id, type: "group", title, entries: sanitizeEntries(it.entries) });
   }
   return items;
 }
-function sanitizeWidgets(raw, L) {
-  // v0.3 migration: one widget per type, positions keyed by type, a single shared items list.
-  let src = Array.isArray(raw?.widgets) ? raw.widgets : null;
+function sanitizeWidgets(raw, L, idMap, grow) {
+  let src = Array.isArray(raw && raw.widgets) ? raw.widgets : null;
   if (!src) {
-    const old = raw?.settings?.layout || {};
+    const old = (raw && raw.settings && raw.settings.layout) || {};
     src = TYPES.filter((t) => t !== "calendar").map((type) => ({
-      id: uid(), type,
-      pos: old.pos?.[type], span: old.span?.[type], align: old.align?.[type],
-      opts: {}, items: type === "links" ? raw?.items : undefined,
+      id: uid(), type, on: true,
+      pos: old.pos && old.pos[type], span: old.span && old.span[type], align: old.align && old.align[type],
+      opts: {}, items: type === "links" ? raw && raw.items : undefined,
     }));
   }
   const seen = new Set(), ws = [];
@@ -375,13 +364,17 @@ function sanitizeWidgets(raw, L) {
     let id = typeof r.id === "string" && r.id ? r.id : uid();
     if (seen.has(id)) id = uid();
     seen.add(id);
+    if (idMap && typeof r.id === "string" && r.id) idMap[r.id] = id;
     const a = r.align || {};
+    const geo = clampPlace({
+      pos: Array.isArray(r.pos) ? r.pos : [0, 0],
+      size: Array.isArray(r.size) && r.size.length === 2 ? r.size : [r.vspan ? L.rows : 1, r.span ? L.cols : 1],
+    }, L);
     const w = {
       id, type: r.type,
-      pos: Array.isArray(r.pos) ? [r.pos[0], r.pos[1]] : null,
-      size: Array.isArray(r.size) && r.size.length === 2
-        ? [Math.max(1, Math.min(MAX_ROWS, Math.trunc(r.size[0]) || 1)), Math.max(1, Math.min(3, Math.trunc(r.size[1]) || 1))]
-        : [r.vspan ? L.rows : 1, r.span ? L.cols : 1],
+      on: r.on !== false,
+      pos: Array.isArray(r.pos) ? geo.pos : null,
+      size: geo.size,
       greet: r.type !== "greeting" && r.greet === true,
       align: {
         h: A.includes(a.h) ? a.h : "center",
@@ -389,25 +382,43 @@ function sanitizeWidgets(raw, L) {
         t: ["left", "center", "right"].includes(a.t) ? a.t : "center",
       },
       opts: r.type === "time"
-        ? { region: String(r.opts?.region || "").slice(0, 40), tz: fixTz("")(r.opts?.tz || "") }
+        ? { region: String((r.opts && r.opts.region) || "").slice(0, 40), tz: fixTz("")((r.opts && r.opts.tz) || "") }
         : r.type === "weather"
-          ? { city: String(r.opts?.city || "").slice(0, 80) }
+          ? { city: String((r.opts && r.opts.city) || "").slice(0, 80) }
           : r.type === "calendar"
-            ? { weekStart: ["auto", "mon", "sun"].includes(r.opts?.weekStart) ? r.opts.weekStart : "auto", weekNums: r.opts?.weekNums === true }
+            ? { weekStart: ["auto", "mon", "sun"].includes(r.opts && r.opts.weekStart) ? r.opts.weekStart : "auto", weekNums: !!(r.opts && r.opts.weekNums) }
             : {},
     };
     if (r.type === "links") w.items = sanitizeItems(r.items);
     ws.push(w);
   }
   if (!ws.length) ws.push(...DEFAULT_WIDGETS());
-  packWidgets(ws, L);
+  packWidgets(ws, L, grow);
   return ws;
 }
-function sanitize(raw) {
+function sanitizeOrient(raw, ids) {
+  const o = raw && typeof raw === "object" ? raw : {};
+  const out = { landscape: "", portrait: "", active: "" };
+  for (const k of ["landscape", "portrait", "active"]) {
+    const v = typeof o[k] === "string" ? o[k] : "";
+    out[k] = ids.has(v) ? v : "";
+  }
+  return out;
+}
+function remapPresets(presets, map) {
+  if (!map || !Object.keys(map).length) return presets;
+  return presets.map((p) => {
+    const place = {};
+    for (const id of Object.keys(p.place)) place[map[id] || id] = p.place[id];
+    return { ...p, place };
+  });
+}
+function sanitize(raw, opts) {
+  const grow = !(opts && opts.grow === false);
   if (!raw || typeof raw !== "object") {
     const settings = DEFAULT_SETTINGS(), widgets = DEFAULT_WIDGETS();
-    packWidgets(widgets, settings.layout); // five default widgets may grow the grid past four rows
-    return { settings, widgets };
+    packWidgets(widgets, settings.layout, grow);
+    return { settings, widgets, presets: [], orient: { landscape: "", portrait: "", active: "" } };
   }
   const base = DEFAULT_SETTINGS();
   const s = pick(base, raw.settings);
@@ -418,15 +429,17 @@ function sanitize(raw) {
     if (it.t === "color" && v && !/^#[0-9a-f]{6}$/i.test(v)) set(s, it.k, get(base, it.k));
     if (it.fix) set(s, it.k, it.fix(String(v)));
   }
-  // v0.3 migration: the old "ddg" toggle becomes the icon-source select.
-  const oldLinks = raw.settings?.links;
+  const oldLinks = raw.settings && raw.settings.links;
   if (oldLinks && typeof oldLinks.icons !== "string" && oldLinks.ddg === true) s.links.icons = "ddg";
-  s.layout = sanitizeLayout(raw.settings?.layout);
-  const widgets = sanitizeWidgets(raw, s.layout);
-  return { settings: s, widgets };
+  s.layout = sanitizeLayout(raw.settings && raw.settings.layout);
+  const idMap = {};
+  const widgets = sanitizeWidgets(raw, s.layout, idMap, grow);
+  const presets = remapPresets(sanitizePresets(raw.presets), idMap);
+  const ids = new Set(presets.map((p) => p.id));
+  return { settings: s, widgets, presets, orient: sanitizeOrient(raw.orient, ids) };
 }
 const parseEntries = (text) => sanitizeEntries(
-  text.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+  String(text).split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
     if (/^-{3,}$/.test(line)) return { kind: "sep" };
     if (line.startsWith("# ")) return { kind: "heading", title: line.slice(2).trim() };
     const bar = line.indexOf("|");
@@ -436,49 +449,47 @@ const parseEntries = (text) => sanitizeEntries(
 const stringifyEntries = (entries) => entries.map((e) =>
   e.kind === "sep" ? "---" : e.kind === "heading" ? "# " + e.title : (e.title ? e.title + " | " : "") + e.url).join("\n");
 
-// ---- state and storage ----------------------------------------------------------------------------
 let state = sanitize(null);
-let bgImage = "";   // data URL as stored
-let bgUrl = "";     // what CSS uses: a blob: URL made once, so slider drags don't re-parse a multi-MB data URL
+let presetDirty = false;
+const markDirty = () => { if (state.orient.active) { presetDirty = true; renderPresets(); } };
+let bgImage = "", bgUrl = "";
 async function setBg(v) {
   bgImage = v;
   if (bgUrl.startsWith("blob:")) URL.revokeObjectURL(bgUrl);
   bgUrl = v;
   if (!v) return;
-  try { bgUrl = URL.createObjectURL(await (await fetch(v)).blob()); } catch { /* keep the data URL */ }
+  try { bgUrl = URL.createObjectURL(await (await fetch(v)).blob()); } catch (err) { /* keep data URL */ }
 }
 let lastJson = "";
-let wCache = {}; // weather cache: key -> data, kept in memory so parallel widgets never race on storage
+let wCache = {};
 const S = () => state.settings;
-const save = async () => { lastJson = JSON.stringify(state); await browser.storage.local.set({ [KEY]: state }); };
+const save = async () => {
+  lastJson = JSON.stringify(state);
+  await browser.storage.local.set({ [KEY]: JSON.parse(lastJson) });
+};
 let saveTimer = 0;
 const saveSoon = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveTimer = 0; save(); }, 250); };
-// a change made in the last 250 ms before the tab closes or navigates away is flushed instead of lost
 addEventListener("pagehide", () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; save(); } });
-const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } };
+const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch (err) { return url; } };
 const widgetById = (id) => state.widgets.find((w) => w.id === id);
 const widgetsOf = (type) => state.widgets.filter((w) => w.type === type);
+const countLinks = (ws) => ws.reduce((n, w) => n + (w.type === "links" ? w.items.reduce((m, it) => m + (it.type === "link" ? 1 : it.entries.filter((e) => e.kind === "link").length), 0) : 0), 0);
 
-// ---- icons: favicons for links, line icons for the weather -------------------------------------------
-// Bonjourr's pipeline: try the icon service, watch for images that never finish loading, retry, and
-// fall back gracefully. We do the same per source, with a 6 s timeout per attempt and a letter tile
-// as the last resort.
 function favicon(url, title) {
   const wrap = h("span", "icon");
   let u = null;
-  try { u = new URL(url); } catch { /* fall through to letter */ }
+  try { u = new URL(url); } catch (err) { u = null; }
   const letter = () => {
     wrap.classList.add("letter");
     const base = (title || "").trim() || (u ? u.hostname.replace(/^www\./, "") : "");
     wrap.textContent = (base[0] || "?").toUpperCase();
   };
   if (!u) { letter(); return wrap; }
-  const direct = `${u.origin}/favicon.ico`;
+  const direct = u.origin + "/favicon.ico";
   const mode = S().links.icons;
-  const queue =
-    mode === "direct" ? [direct] :
-    mode === "ddg" ? [`https://icons.duckduckgo.com/ip3/${u.hostname}.ico`, direct] :
-    [ICON_SERVICE + u.origin + u.pathname, direct]; // origin+pathname, like Bonjourr's getDefaultIcon
+  const queue = mode === "direct" ? [direct]
+    : mode === "ddg" ? ["https://icons.duckduckgo.com/ip3/" + u.hostname + ".ico", direct]
+    : [ICON_SERVICE + u.origin + u.pathname, direct];
   const img = document.createElement("img");
   img.alt = ""; img.decoding = "async"; img.referrerPolicy = "no-referrer"; img.draggable = false;
   let attempt = 0, timer = 0, settled = false;
@@ -490,14 +501,14 @@ function favicon(url, title) {
     const my = ++attempt;
     img.src = src;
     timer = setTimeout(() => {
-      if (!wrap.isConnected) return; // tile was re-rendered; stop working on a detached node
+      if (!wrap.isConnected) return;
       if (my === attempt && (!img.complete || img.naturalWidth === 0)) next();
     }, 6000);
   };
   img.addEventListener("load", () => {
     if (settled) return;
     clearTimeout(timer);
-    if (img.naturalWidth === 0) next(); else settled = true; // 200 with an empty body counts as a miss
+    if (img.naturalWidth === 0) next(); else settled = true;
   });
   img.addEventListener("error", () => { if (!settled) next(); });
   wrap.append(img);
@@ -505,7 +516,7 @@ function favicon(url, title) {
   return wrap;
 }
 const SVGNS = "http://www.w3.org/2000/svg";
-const ICON_DEFS = { // Feather-style paths (MIT)
+const ICON_DEFS = {
   sun: [["circle", { cx: 12, cy: 12, r: 5 }], ["path", { d: "M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" }]],
   moon: [["path", { d: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" }]],
   cloud: [["path", { d: "M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" }]],
@@ -516,35 +527,37 @@ const ICON_DEFS = { // Feather-style paths (MIT)
 };
 function svgIcon(name) {
   const svg = document.createElementNS(SVGNS, "svg");
-  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
-  for (const [tag, attrs] of ICON_DEFS[name] || ICON_DEFS.cloud) {
-    const e = document.createElementNS(SVGNS, tag);
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  const attrs = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
+  for (const k of Object.keys(attrs)) svg.setAttribute(k, attrs[k]);
+  for (const def of ICON_DEFS[name] || ICON_DEFS.cloud) {
+    const e = document.createElementNS(SVGNS, def[0]);
+    for (const k of Object.keys(def[1])) e.setAttribute(k, def[1][k]);
     svg.append(e);
   }
   return svg;
 }
-function wmo(code, day = true) { // Open-Meteo / WMO weather codes -> translation key + icon
+function wmo(code, day) {
+  if (day === undefined) day = true;
   if (code === 0) return ["clear", day ? "sun" : "moon"];
   if (code === 1) return ["mostly", day ? "sun" : "moon"];
   if (code === 2) return ["partly", "cloud"];
   if (code === 3) return ["overcast", "cloud"];
   if (code === 45 || code === 48) return ["fog", "fog"];
   if (code >= 51 && code <= 57) return ["drizzle", "rain"];
-  if (code >= 61 && code <= 67) return [code === 66 || code === 67 ? "freezing" : "rain", "rain"];
+  if (code >= 61 && code <= 67) return ["rain", "rain"];
   if (code >= 71 && code <= 77) return ["snow", "snow"];
   if (code >= 80 && code <= 82) return ["showers", "rain"];
-  if (code === 85 || code === 86) return ["snowshowers", "snow"];
+  if (code >= 85 && code <= 86) return ["snowshowers", "snow"];
   if (code >= 95) return ["storm", "storm"];
   return ["cloudy", "cloud"];
 }
 
-// ---- widget shells and layout ----------------------------------------------------------------------
 const stage = $("#stage");
 const shellOf = (id) => $("#w-" + CSS.escape(id));
 let editing = false, layoutEdit = false;
 
 function widgetShown(w) {
+  if (w.on === false) return false;
   const s = S();
   if (w.type === "time") return s.clock.show || s.date.show || w.greet;
   if (w.type === "greeting") return s.greeting.show;
@@ -556,7 +569,7 @@ function buildShell(w) {
   const sec = h("section", "widget");
   sec.id = "w-" + w.id;
   sec.dataset.type = w.type;
-  if (w.type !== "greeting") { // greeting overlay slot, filled by tick() when w.greet is on
+  if (w.type !== "greeting") {
     const g = h("p", "greet wgreet");
     g.hidden = true; g.dir = "auto";
     sec.append(g);
@@ -579,7 +592,8 @@ function renderWidgets() {
   if (rebuilt) {
     widgetSig = sig;
     $$(".widget", stage).forEach((e) => e.remove());
-    const overlays = $("#overlays");
+    let overlays = $("#overlays");
+    if (!overlays) { overlays = h("div"); overlays.id = "overlays"; stage.append(overlays); }
     for (const w of state.widgets) stage.insertBefore(buildShell(w), overlays);
   }
   for (const w of state.widgets) if (w.type === "links") renderGrid(w);
@@ -602,6 +616,7 @@ function applyVisibility() {
   stage.dataset.labels = s.links.labels ? "on" : "off";
   scheduleFit();
 }
+const fv = (x) => (x === "start" ? "flex-start" : x === "end" ? "flex-end" : "center");
 function applyLayout() {
   const L = S().layout;
   const areas = Array.from({ length: L.rows }, () => Array(L.cols).fill("."));
@@ -609,212 +624,691 @@ function applyLayout() {
   state.widgets.forEach((w, i) => {
     const e = shellOf(w.id);
     if (!e) return;
-    const name = "a" + i;
     const span = spans.get(w.id);
     if (span) {
-      const [r0, r1, c0, c1] = span;
-      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) areas[r][c] = name;
+      const r0 = span[0], r1 = span[1], c0 = span[2], c1 = span[3];
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) areas[r][c] = "a" + i;
+      e.style.gridArea = "a" + i;
+    } else {
+      e.style.gridArea = "auto";
     }
-    const jc = { left: "flex-start", center: "center", right: "flex-end" };
-    e.style.gridArea = name;
-    e.style.justifySelf = w.align.h;
-    e.style.alignSelf = w.align.v;
+    e.style.justifyContent = fv(w.align.v);
+    e.style.alignItems = fv(w.align.h);
     e.style.textAlign = w.align.t;
-    e.style.setProperty("--jc", jc[w.align.t]);
+    e.style.setProperty("--jc", w.align.t === "left" ? "flex-start" : w.align.t === "right" ? "flex-end" : "center");
   });
-  stage.style.setProperty("--page-w", L.width + "px");
+  stage.style.setProperty("--page-w", String(L.width));
+  stage.style.setProperty("--page-h", String(L.rowHeight));
   stage.style.setProperty("--gap-k", String(L.gap / 100));
-  stage.style.setProperty("--row-h", String(L.rowHeight / 100));
-  stage.style.gridTemplateAreas = areas.map((r) => `"${r.join(" ")}"`).join(" ");
-  stage.style.gridTemplateRows = areas.map((r) => (r.every((c) => c === ".") ? "calc(4em * var(--row-h, 1))" : "minmax(calc(6em * var(--row-h, 1)), auto)")).join(" ");
-  stage.style.gridTemplateColumns = `repeat(${L.cols}, minmax(0, 1fr))`;
+  stage.style.gridTemplateAreas = areas.map((r) => '"' + r.join(" ") + '"').join(" ");
+  stage.style.gridTemplateRows = "repeat(" + L.rows + ", 1fr)";
+  stage.style.gridTemplateColumns = "repeat(" + L.cols + ", minmax(0, 1fr))";
   scheduleFit();
 }
 
-// ---- fit: added rows resize the whole grid instead of scrolling the page ----------------------------
-// Everything on the stage is em-based, so one font-size factor (--fit) shrinks clocks, tiles, calendar,
-// gaps and overlays together. We measure the natural content height, solve for the factor that fits the
-// viewport, then verify once more (a few fixed-px paddings do not scale, so the second pass converges).
 let fitRaf = 0;
 function scheduleFit() {
   if (fitRaf) return;
   fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitRows(); });
 }
+function contentH(e) {
+  let sum = 0;
+  for (const c of e.children) {
+    if (c.hidden) continue;
+    const m = getComputedStyle(c);
+    sum += c.offsetHeight + (parseFloat(m.marginTop) || 0) + (parseFloat(m.marginBottom) || 0);
+  }
+  return sum;
+}
 function fitRows() {
-  const L = S().layout;
-  const scale = S().look.scale / 100;
-  document.body.classList.toggle("scaled-over", scale > 1);
-  for (let pass = 0; pass < 2; pass++) {
-    const cur = parseFloat(stage.style.getPropertyValue("--fit")) || 1;
-    const cs = getComputedStyle(stage);
-    const emPx = parseFloat(cs.fontSize) || 16;
-    const rh = L.rowHeight / 100;
+  const L = S().layout, cs = getComputedStyle(stage);
+  const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  let k = 1, wCap = 1;
+  stage.style.setProperty("--fit", "1");
+  for (let pass = 0; pass < 4; pass++) {
     const spans = spanMap(state.widgets, L, true);
-    const occ = new Array(L.rows).fill(false);
-    const rowH = new Array(L.rows).fill(0);
-    const multi = [];
+    const rowH = new Array(L.rows).fill(0), multi = [];
     for (const w of state.widgets) {
       const e = shellOf(w.id);
-      if (!e || e.hidden || !(w.pos[0] < L.rows)) continue;
-      const [r0, r1] = spans.get(w.id) || [w.pos[0], w.pos[0]];
-      for (let r = r0; r <= r1; r++) occ[r] = true;
-      if (r0 === r1) rowH[r0] = Math.max(rowH[r0], e.offsetHeight);
-      else multi.push([r0, r1, e.offsetHeight]);
+      if (!e || e.hidden || !Array.isArray(w.pos) || !(w.pos[0] < L.rows)) continue;
+      const sp = spans.get(w.id) || [w.pos[0], w.pos[0]];
+      const hPx = contentH(e);
+      if (sp[0] === sp[1]) rowH[sp[0]] = Math.max(rowH[sp[0]], hPx);
+      else multi.push([sp[0], sp[1], hPx]);
+      if (e.scrollWidth > e.clientWidth + 1) wCap = Math.min(wCap, (k * e.clientWidth) / e.scrollWidth);
     }
-    for (let r = 0; r < L.rows; r++) {
-      rowH[r] = Math.max(rowH[r], (occ[r] ? 6 : 4) * emPx * rh);
+    const gapY = parseFloat(getComputedStyle(stage).rowGap) || 0;
+    for (const m of multi) {
+      const r0 = m[0], r1 = m[1], hPx = m[2];
+      const n = r1 - r0 + 1, need = Math.max(0, hPx - gapY * (n - 1));
+      let sum = 0;
+      for (let r = r0; r <= r1; r++) sum += rowH[r];
+      if (need > sum) for (let r = r0; r <= r1; r++) rowH[r] += (need - sum) / n;
     }
-    const gapY = parseFloat(cs.rowGap) || 0;
-    for (const [r0, r1, hPx] of multi) {
-      const spanCount = r1 - r0 + 1;
-      const need = Math.max(0, hPx - gapY * (spanCount - 1));
-      let curSum = 0;
-      for (let r = r0; r <= r1; r++) curSum += rowH[r];
-      if (need > curSum) {
-        const extra = (need - curSum) / spanCount;
-        for (let r = r0; r <= r1; r++) rowH[r] += extra;
-      }
-    }
-    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
     const content = rowH.reduce((a, b) => a + b, 0) + gapY * Math.max(0, L.rows - 1);
-    const avail = document.documentElement.clientHeight - padY;
-    const baseNatural = content / (cur * scale); // content height at --fit = 1 and --scale = 1
-    const target = baseNatural > 0 ? Math.min(1, Math.max(0.18, avail / baseNatural)) : 1;
-    if (Math.abs(target - cur) < 0.004) break;
-    stage.style.setProperty("--fit", target.toFixed(4));
+    const avail = stage.clientHeight - padY;
+    const next = Math.max(0.18, Math.min(1, wCap, content > 0 ? (k * avail) / content : 1));
+    if (Math.abs(next - k) < 0.004) break;
+    k = next;
+    stage.style.setProperty("--fit", k.toFixed(4));
   }
   fitZoom();
 }
-if (document.fonts?.ready) document.fonts.ready.then(scheduleFit);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleFit);
 
 function freeCell() {
   const L = S().layout, taken = new Set();
-  for (const [, [r0, r1, c0, c1]] of spanMap(state.widgets, L)) {
-    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) taken.add(r + "," + c);
+  for (const sp of spanMap(state.widgets, L).values()) {
+    for (let r = sp[0]; r <= sp[1]; r++) for (let c = sp[2]; c <= sp[3]; c++) taken.add(r + "," + c);
   }
   for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) if (!taken.has(r + "," + c)) return [r, c];
   return null;
 }
 function resetLayout() {
-  state.settings.layout = DEFAULT_SETTINGS().layout;
   const L = S().layout;
-  L.rows = Math.min(MAX_ROWS, Math.max(4, state.widgets.length));
-  state.widgets.forEach((w, i) => { w.pos = [i, 0]; w.size = [1, 1]; w.align = { h: "center", v: "center", t: "center" }; });
-  packWidgets(state.widgets, L);
+  state.widgets.forEach((w, i) => {
+    w.on = true; w.pos = [i, 0]; w.size = [1, 1];
+    w.align = { h: "center", v: "center", t: "center" };
+  });
+  packWidgets(state.widgets, L, true);
+  markDirty();
   commitAll();
 }
+function randomizeLayout() {
+  const L = S().layout;
+  L.cols = 1 + Math.floor(Math.random() * 3);
+  L.rows = 3 + Math.floor(Math.random() * 4);
+  L.gap = 40 + Math.floor(Math.random() * 130);
+  L.width = 60 + Math.floor(Math.random() * 41);
+  L.rowHeight = 60 + Math.floor(Math.random() * 41);
+  for (const w of state.widgets) {
+    w.on = true;
+    w.pos = [Math.floor(Math.random() * L.rows), Math.floor(Math.random() * L.cols)];
+    w.size = [1 + Math.floor(Math.random() * 2), 1 + Math.floor(Math.random() * L.cols)];
+    w.align = { h: A[Math.floor(Math.random() * 3)], v: A[Math.floor(Math.random() * 3)], t: ["left", "center", "right"][Math.floor(Math.random() * 3)] };
+  }
+  packWidgets(state.widgets, L, true);
+  markDirty();
+  commitAll();
+  toast("Randomised layout");
+}
 
-// ---- widgets: arranged and configured from the Settings panel (Layout and Widgets sections) -------------
+const portraitMQ = matchMedia("(orientation: portrait)");
+const orientNow = () => (portraitMQ.matches ? "portrait" : "landscape");
+const presetById = (id) => state.presets.find((p) => p.id === id) || null;
+const presetName = (id) => { const p = presetById(id); return p ? p.name : ""; };
+
+function snapshot(name, id) {
+  const s = S();
+  const sizes = {}, show = {};
+  for (const k of SIZE_KEYS) sizes[k] = get(s, k);
+  for (const k of SHOW_KEYS) show[k] = get(s, k);
+  const place = {};
+  for (const w of state.widgets) {
+    const geo = clampPlace({ pos: Array.isArray(w.pos) ? w.pos : [0, 0], size: w.size }, s.layout);
+    place[w.id] = { pos: geo.pos, size: geo.size, align: { ...w.align }, greet: !!w.greet, on: w.on !== false };
+  }
+  return { id: id || uid(), name: String(name || "Preset").slice(0, 40), layout: { ...s.layout }, sizes, show, place };
+}
+function sanitizePresets(raw) {
+  const ctl = controls(), out = [], used = new Set();
+  for (const p of Array.isArray(raw) ? raw.slice(0, MAX_PRESETS) : []) {
+    if (!p || typeof p !== "object") continue;
+    const layout = sanitizeLayout(p.layout);
+    const sizes = {}, show = {};
+    for (const k of SIZE_KEYS) {
+      const c = ctl.find((x) => x.k === k), v = Number(p.sizes && p.sizes[k]);
+      if (c && Number.isFinite(v)) sizes[k] = Math.min(c.max, Math.max(c.min, v));
+    }
+    for (const k of SHOW_KEYS) if (p.show && typeof p.show[k] === "boolean") show[k] = p.show[k];
+    const place = {};
+    const src = p.place && typeof p.place === "object" ? p.place : {};
+    for (const id of Object.keys(src).slice(0, MAX_WIDGETS)) {
+      const q = src[id];
+      if (!q || !Array.isArray(q.pos) || !Array.isArray(q.size)) continue;
+      const geo = clampPlace(q, layout);
+      place[id] = {
+        pos: geo.pos, size: geo.size,
+        align: {
+          h: A.includes(q.align && q.align.h) ? q.align.h : "center",
+          v: A.includes(q.align && q.align.v) ? q.align.v : "center",
+          t: ["left", "center", "right"].includes(q.align && q.align.t) ? q.align.t : "center",
+        },
+        greet: q.greet === true,
+        on: q.on !== false,
+      };
+    }
+    let id = typeof p.id === "string" && p.id ? p.id : uid();
+    if (used.has(id)) id = uid();
+    used.add(id);
+    out.push({ id, name: String(p.name || "Preset").slice(0, 40), layout, sizes, show, place });
+  }
+  return out;
+}
+function applyPreset(p) {
+  const s = S();
+  s.layout = { ...p.layout };
+  for (const k of Object.keys(p.sizes)) set(s, k, p.sizes[k]);
+  for (const k of Object.keys(p.show)) set(s, k, p.show[k]);
+  let missing = 0;
+  for (const w of state.widgets) {
+    const q = p.place[w.id];
+    if (!q) { w.on = false; missing++; continue; }
+    const geo = clampPlace(q, p.layout);
+    w.on = q.on !== false;
+    w.pos = geo.pos;
+    w.size = geo.size;
+    w.align = { ...q.align };
+    w.greet = w.type !== "greeting" && q.greet;
+  }
+  const orient = { ...state.orient, active: p.id };
+  state = sanitize({ ...state, orient }, { grow: false });
+  presetDirty = false;
+  return missing;
+}
+function writeBack() {
+  if (!presetDirty) return false;
+  const cur = presetById(state.orient.active);
+  if (!cur || !state.widgets.length) return false;
+  Object.assign(cur, snapshot(cur.name, cur.id));
+  presetDirty = false;
+  return true;
+}
+function autoPreset() {
+  const next = presetById(state.orient[orientNow()]);
+  if (!next || state.orient.active === next.id) return false;
+  writeBack();
+  applyPreset(next);
+  return true;
+}
+
+async function persistPresets(msg) {
+  clearTimeout(saveTimer); saveTimer = 0;
+  try {
+    await save();
+    const back = await browser.storage.local.get(KEY);
+    const stored = back && back[KEY];
+    const o = stored && stored.orient;
+    const ids = new Set((stored && Array.isArray(stored.presets) ? stored.presets : []).map((p) => p.id));
+    const ok = !!o
+      && ORIENTS.every((k) => o[k] === state.orient[k])
+      && o.active === state.orient.active
+      && ids.size === state.presets.length
+      && state.presets.every((p) => ids.has(p.id));
+    if (!ok) {
+      diag("Preset state did not persist.", "Storage read-back differs from memory. Export a backup before reloading.");
+      return false;
+    }
+    const d = $("#diag");
+    if (d) d.remove();
+    if (msg) toast(msg);
+    return true;
+  } catch (err) {
+    diag("Could not write presets to storage.", String((err && err.message) || err));
+    return false;
+  }
+}
+function refreshAfterPresetChange() {
+  const body = $("#setBody");
+  const scroll = body ? body.scrollTop : 0;
+  applyAll();
+  buildSettings();
+  if (body) body.scrollTop = scroll;
+}
+function assignOrient(kind, id) {
+  if (!ORIENTS.includes(kind)) return;
+  const valid = id && presetById(id) ? id : "";
+  if (state.orient[kind] === valid) return;
+  state.orient[kind] = valid;
+  const label = valid ? presetName(valid) : "";
+  if (kind === orientNow() && valid) {
+    writeBack();
+    applyPreset(presetById(valid));
+  }
+  refreshAfterPresetChange();
+  persistPresets(valid ? kind[0].toUpperCase() + kind.slice(1) + " → " + label : "Cleared the " + kind + " assignment");
+}
+function savePreset(raw) {
+  if (state.presets.length >= MAX_PRESETS) return toast("That is the maximum number of presets.");
+  const name = (String(raw || "").trim() || "Preset " + (state.presets.length + 1)).slice(0, 40);
+  const p = snapshot(name);
+  state.presets.push(p);
+  state.orient.active = p.id;
+  presetDirty = false;
+  const now = orientNow();
+  const autoAssigned = !state.orient[now];
+  if (autoAssigned) state.orient[now] = p.id;
+  refreshAfterPresetChange();
+  const on = Object.keys(p.place).filter((k) => p.place[k].on).length;
+  persistPresets("Saved “" + name + "” · " + on + " on, " + (Object.keys(p.place).length - on) + " off" + (autoAssigned ? " · assigned to " + now : ""));
+}
+function updatePreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  Object.assign(p, snapshot(p.name, p.id));
+  state.orient.active = p.id;
+  presetDirty = false;
+  refreshAfterPresetChange();
+  persistPresets("Updated “" + p.name + "” from the current page");
+}
+function renamePreset(id, name) {
+  const p = presetById(id);
+  if (!p) return;
+  const next = String(name || "").trim().slice(0, 40);
+  if (!next || next === p.name) { renderPresets(); return; }
+  p.name = next;
+  refreshAfterPresetChange();
+  persistPresets("Renamed to “" + next + "”");
+}
+function deletePreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  const idx = state.presets.indexOf(p);
+  const before = { ...state.orient };
+  const copy = clone(p);
+  state.presets.splice(idx, 1);
+  for (const k of ["landscape", "portrait", "active"]) if (state.orient[k] === id) state.orient[k] = "";
+  presetDirty = false;
+  refreshAfterPresetChange();
+  persistPresets();
+  toast("Deleted “" + p.name + "”", () => {
+    state.presets.splice(Math.min(idx, state.presets.length), 0, copy);
+    state.orient = { ...before };
+    refreshAfterPresetChange();
+    persistPresets("Restored “" + copy.name + "”");
+  });
+}
+function applyPresetById(id) {
+  const p = presetById(id);
+  if (!p) return;
+  const saved = writeBack();
+  const missing = applyPreset(p);
+  refreshAfterPresetChange();
+  const on = state.widgets.filter((w) => w.on !== false).length;
+  const bits = [on + " on", (state.widgets.length - on) + " off"];
+  if (missing) bits.push(missing + " not in preset");
+  persistPresets("Loaded “" + p.name + "” · " + bits.join(", ") + (saved ? " · previous edits saved" : ""));
+}
+portraitMQ.addEventListener("change", () => {
+  if (!autoPreset()) { renderPresets(); return; }
+  refreshAfterPresetChange();
+  persistPresets("Switched to “" + presetName(state.orient.active) + "” for " + orientNow());
+});
+
+let pblock = null;
+function renderPresets(box) {
+  if (box) pblock = box;
+  box = pblock;
+  if (!box) return;
+  const now = orientNow();
+  const o = state.orient;
+  const kids = [];
+
+  const status = h("div", "pstatus");
+  const live = h("div", "live");
+  live.append(h("span", "dot" + (presetDirty ? " dirty" : "")),
+    h("span", "", now + " · " + state.presets.length + " preset" + (state.presets.length === 1 ? "" : "s") + (presetDirty ? " · unsaved edits" : "")));
+  const map = h("div", "map");
+  for (const k of ORIENTS) {
+    const line = h("span");
+    line.append(document.createTextNode(k[0].toUpperCase() + k.slice(1) + " → "), h("b", "", presetName(o[k]) || "not assigned"));
+    map.append(line);
+  }
+  const activeLine = h("div", "map");
+  const al = h("span");
+  al.append(document.createTextNode("Active → "), h("b", "", presetName(o.active) || "unsaved layout"));
+  activeLine.append(al);
+  status.append(live, map, activeLine);
+  kids.push(status);
+  kids.push(h("p", "note", "A preset stores the grid, every widget's position, span, alignment and on/off state, the size sliders and the Show switches. Applying one restores all of it exactly; widgets the preset does not contain stay off."));
+
+  for (const k of ORIENTS) {
+    const wrap = h("div", "passign");
+    wrap.append(h("span", "", "Use in " + k + (k === now ? " (current)" : "")));
+    const chips = h("div", "pchips");
+    const none = h("button", "pchip" + (o[k] ? "" : " on"), "Don't switch");
+    none.type = "button";
+    none.setAttribute("aria-pressed", String(!o[k]));
+    none.addEventListener("click", () => assignOrient(k, ""));
+    chips.append(none);
+    for (const p of state.presets) {
+      const b = h("button", "pchip" + (o[k] === p.id ? " on" : ""), p.name);
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(o[k] === p.id));
+      b.title = "Use “" + p.name + "” whenever the window is in " + k + " mode";
+      b.addEventListener("click", () => assignOrient(k, p.id));
+      chips.append(b);
+    }
+    if (!state.presets.length) chips.append(h("span", "note", "Save a preset first."));
+    wrap.append(chips);
+    kids.push(wrap);
+  }
+
+  const nameRow = h("label", "wfield");
+  const nameInput = h("input");
+  nameInput.type = "text"; nameInput.placeholder = "Preset name"; nameInput.maxLength = 40; nameInput.autocomplete = "off";
+  nameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); savePreset(nameInput.value); } });
+  nameRow.append(h("span", "", "Save current page as…"), nameInput);
+  const saveBtn = h("button", "btn primary", "Save as new preset");
+  saveBtn.type = "button";
+  saveBtn.addEventListener("click", () => savePreset(nameInput.value));
+  kids.push(nameRow, saveBtn);
+
+  if (!state.presets.length) kids.push(h("div", "pempty", "No presets yet. Arrange the page, switch widgets on or off in the Widgets section, then name and save it here."));
+
+  for (const p of state.presets) {
+    const card = h("div", "pcard" + (o.active === p.id ? " active" : ""));
+    const head = h("header");
+    const nameField = h("input", "pname");
+    nameField.type = "text"; nameField.value = p.name; nameField.maxLength = 40; nameField.autocomplete = "off";
+    nameField.setAttribute("aria-label", "Preset name");
+    nameField.addEventListener("change", () => renamePreset(p.id, nameField.value));
+    nameField.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); nameField.blur(); } });
+    head.append(nameField);
+    if (o.active === p.id) head.append(h("span", "ptag", presetDirty ? "Edited" : "Active"));
+    card.append(head);
+
+    const entries = Object.keys(p.place);
+    const on = entries.filter((k) => p.place[k].on).length;
+    card.append(h("div", "pmeta",
+      p.layout.cols + "×" + p.layout.rows + " grid · " + p.layout.width + "% wide · " + p.layout.rowHeight + "% tall · " + on + " on / " + (entries.length - on) + " off"));
+
+    const list = h("div", "plist");
+    const known = entries.filter((id) => widgetById(id));
+    const unknown = entries.length - known.length;
+    for (const id of known) {
+      const q = p.place[id], w = widgetById(id);
+      const row = h("div", "pitem" + (q.on ? "" : " off"));
+      row.append(h("i"), h("span", "", widgetLabel(w)), h("em", "", q.on ? q.size[0] + "×" + q.size[1] + " @ " + (q.pos[0] + 1) + "," + (q.pos[1] + 1) : "off"));
+      list.append(row);
+    }
+    for (const w of state.widgets) {
+      if (p.place[w.id]) continue;
+      const row = h("div", "pitem off");
+      row.append(h("i"), h("span", "", widgetLabel(w)), h("em", "", "not in preset"));
+      list.append(row);
+    }
+    if (unknown) list.append(h("div", "pitem off", unknown + " placement(s) for widgets you no longer have"));
+    card.append(list);
+
+    const chips = h("div", "prow");
+    chips.append(h("span", "plabel", "Assign"));
+    for (const k of ORIENTS) {
+      const b = h("button", "pchip mini" + (o[k] === p.id ? " on" : ""), k[0].toUpperCase() + k.slice(1));
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(o[k] === p.id));
+      b.title = o[k] === p.id ? "Stop using this preset in " + k : "Use this preset in " + k;
+      b.addEventListener("click", () => assignOrient(k, o[k] === p.id ? "" : p.id));
+      chips.append(b);
+    }
+    card.append(chips);
+
+    const row = h("div", "prow");
+    const mk = (label, fn, cls, title) => {
+      const b = h("button", "btn " + (cls || ""), label);
+      b.type = "button";
+      if (title) b.title = title;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    row.append(
+      mk("Load", () => applyPresetById(p.id), o.active === p.id && !presetDirty ? "on" : "", "Restore this preset exactly"),
+      mk("Update", () => updatePreset(p.id), "", "Overwrite this preset with the current page"),
+      mk("Delete", () => deletePreset(p.id), "danger", "Delete this preset")
+    );
+    card.append(row);
+    kids.push(card);
+  }
+
+  box.replaceChildren(...kids);
+}
+
 let selected = null, wblock = null;
 function occupant(r, c) {
   const spans = spanMap(state.widgets, S().layout);
   return state.widgets.find((w) => {
-    const [r0, r1, c0, c1] = spans.get(w.id) || [w.pos[0], w.pos[0], w.pos[1], w.pos[1]];
-    return r >= r0 && r <= r1 && c >= c0 && c <= c1;
+    const sp = spans.get(w.id);
+    return !!sp && r >= sp[0] && r <= sp[1] && c >= sp[2] && c <= sp[3];
   });
+}
+function occupantsOf(r0, c0, rs, cs, exceptId) {
+  const spans = spanMap(state.widgets, S().layout);
+  return state.widgets.filter((w) => {
+    if (w.id === exceptId) return false;
+    const sp = spans.get(w.id);
+    if (!sp) return false;
+    return sp[0] <= r0 + rs - 1 && sp[1] >= r0 && sp[2] <= c0 + cs - 1 && sp[3] >= c0;
+  });
+}
+function rectFree(id, r0, c0, r1, c1) {
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    const o = occupant(r, c);
+    if (o && o.id !== id) return false;
+  }
+  return true;
+}
+function moveWidget(id, r, c) {
+  const w = widgetById(id);
+  if (!w) return false;
+  const L = S().layout;
+  w.on = true;
+  if (!Array.isArray(w.pos)) w.pos = [0, 0];
+  const rs = w.size[0], cs = w.size[1];
+  const nr0 = Math.max(0, Math.min(L.rows - rs, r));
+  const nc0 = Math.max(0, Math.min(L.cols - cs, c));
+  if (nr0 === w.pos[0] && nc0 === w.pos[1]) return true;
+  const from = [...w.pos];
+  const blockers = occupantsOf(nr0, nc0, rs, cs, id);
+  if (blockers.length === 1) {
+    const o = blockers[0];
+    if (o.size[0] <= rs && o.size[1] <= cs) o.pos = [from[0], from[1]];
+    else o.on = false;
+  } else {
+    for (const o of blockers) o.on = false;
+  }
+  w.pos = [nr0, nc0];
+  return true;
+}
+function resizeWidget(id, dR, dC) {
+  const w = widgetById(id);
+  if (!w) return false;
+  const L = S().layout;
+  w.on = true;
+  if (!Array.isArray(w.pos)) w.pos = [0, 0];
+  const rs = Math.max(1, Math.min(L.rows - w.pos[0], w.size[0] + dR));
+  const cs = Math.max(1, Math.min(L.cols - w.pos[1], w.size[1] + dC));
+  if (rs === w.size[0] && cs === w.size[1]) return false;
+  if (rs > w.size[0] || cs > w.size[1]) {
+    for (const o of occupantsOf(w.pos[0], w.pos[1], rs, cs, id)) o.on = false;
+  }
+  w.size = [rs, cs];
+  return true;
 }
 function clickCell(id, r, c) {
   const w = widgetById(id);
-  if (!w) return;
-  const [r0, c0] = w.pos, [rs, cs] = w.size || [1, 1];
-  const r1 = r0 + rs - 1, c1 = c0 + cs - 1;
-  // Inside own box: shrink from the clicked edge
+  if (!w) return false;
+  const L = S().layout;
+  if (w.on === false) return moveWidget(id, r, c);
+  const sp = spanMap(state.widgets, L).get(id);
+  if (!sp) return moveWidget(id, r, c);
+  const r0 = sp[0], r1 = sp[1], c0 = sp[2], c1 = sp[3];
+  const rs = r1 - r0 + 1, cs = c1 - c0 + 1;
   if (r >= r0 && r <= r1 && c >= c0 && c <= c1) {
-    if (rs === 1 && cs === 1) return;
-    if (r === r1 && rs > 1) w.size[0]--;
-    else if (c === c1 && cs > 1) w.size[1]--;
-    else if (r === r0 && rs > 1) { w.pos[0]++; w.size[0]--; }
-    else if (c === c0 && cs > 1) { w.pos[1]++; w.size[1]--; }
-    else if (rs > 1) w.size[0] = r - r0 + 1;
-    else if (cs > 1) w.size[1] = c - c0 + 1;
-    return;
+    if (r === r1 && rs > 1) { w.size[0]--; return true; }
+    if (c === c1 && cs > 1) { w.size[1]--; return true; }
+    if (r === r0 && rs > 1) { w.pos[0]++; w.size[0]--; return true; }
+    if (c === c0 && cs > 1) { w.pos[1]++; w.size[1]--; return true; }
+    if (rs > 1) { w.size[0] = r - r0 + 1; return true; }
+    if (cs > 1) { w.size[1] = c - c0 + 1; return true; }
+    return false;
   }
-  // Empty cell adjacent to own box: grow bounding rectangle if all new cells are free
   if (r >= r0 - 1 && r <= r1 + 1 && c >= c0 - 1 && c <= c1 + 1) {
     const nr0 = Math.min(r0, r), nr1 = Math.max(r1, r);
     const nc0 = Math.min(c0, c), nc1 = Math.max(c1, c);
-    let clear = true;
-    for (let rr = nr0; rr <= nr1 && clear; rr++) {
-      for (let cc = nc0; cc <= nc1 && clear; cc++) {
-        const occ = occupant(rr, cc);
-        if (occ && occ !== w) clear = false;
-      }
-    }
-    if (clear) {
-      w.pos = [nr0, nc0];
-      w.size = [nr1 - nr0 + 1, nc1 - nc0 + 1];
-      return;
+    if (nr1 - nr0 + 1 <= L.rows && nc1 - nc0 + 1 <= L.cols && rectFree(id, nr0, nc0, nr1, nc1)) {
+      w.pos = [nr0, nc0]; w.size = [nr1 - nr0 + 1, nc1 - nc0 + 1];
+      return true;
     }
   }
-  // Otherwise move or swap to (r, c)
-  const old = [...w.pos], other = occupant(r, c);
-  if (other && other !== w) { other.pos = old; other.size = [1, 1]; }
-  w.pos = [r, c];
-  w.size = [1, 1];
+  return moveWidget(id, r, c);
 }
-function widgetLabel(w) {
-  const n = widgetsOf(w.type).indexOf(w) + 1;
-  const extra = w.type === "time" && w.opts.tz ? " · " + (w.opts.region || w.opts.tz)
-    : w.type === "weather" && w.opts.city.trim() ? " · " + w.opts.city.trim()
-    : w.type === "links" ? " · " + w.items.length + " tiles" : "";
-  return SHORT[w.type] + " " + n + extra;
+function placementSnapshot() {
+  return state.widgets.map((w) => ({ id: w.id, on: w.on !== false, pos: Array.isArray(w.pos) ? [...w.pos] : null, size: [...w.size] }));
 }
+function restorePlacement(snap) {
+  for (const s of snap) {
+    const w = widgetById(s.id);
+    if (w) { w.on = s.on; w.pos = s.pos ? [...s.pos] : null; w.size = [...s.size]; }
+  }
+  packWidgets(state.widgets, S().layout, true);
+  applyVisibility(); applyLayout(); renderOverlays(); renderWidgetsBlock(); tick(); markDirty(); saveSoon();
+}
+function commitPlacement(fn, label) {
+  const before = placementSnapshot();
+  if (!fn()) return false;
+  packWidgets(state.widgets, S().layout, true);
+  const moved = state.widgets.filter((w) => {
+    const b = before.find((x) => x.id === w.id);
+    return b && (b.on !== (w.on !== false) || String(b.pos) !== String(w.pos) || String(b.size) !== String(w.size));
+  });
+  applyVisibility(); applyLayout(); renderOverlays(); renderWidgetsBlock(); tick(); markDirty(); saveSoon();
+  if (moved.length > 1) toast(label + " — " + (moved.length - 1) + " other widget(s) changed", () => restorePlacement(before));
+  return true;
+}
+
+const widgetLabel = (w) => {
+  const label = TYPE_NAMES[w.type] || w.type;
+  if (w.type === "time" && w.opts.region) return label + " (" + w.opts.region + ")";
+  if (w.type === "weather" && w.opts.city) return label + " (" + w.opts.city + ")";
+  return label;
+};
 function addWidget(type) {
   if (state.widgets.length >= MAX_WIDGETS) return toast("That is the maximum number of widgets.");
   const L = S().layout;
   let p = freeCell();
   if (!p && L.rows < MAX_ROWS) { L.rows++; p = freeCell(); }
-  if (!p) return toast("No room left — add a row or a column in Layout first.");
-  const w = { id: uid(), type, pos: p, size: [1, 1], greet: false, align: { h: "center", v: "center", t: "center" }, opts: defaultOpts(type) };
+  if (!p) return toast("No room left — add a row or a column in the control rail first.");
+  const w = { id: uid(), type, on: true, pos: p, size: [1, 1], greet: false, align: { h: "center", v: "center", t: "center" }, opts: defaultOpts(type) };
   if (type === "links") w.items = [];
   state.widgets.push(w);
   selected = w.id;
   renderWidgets();
-  tick(); // fills clocks, greeting overlays and the calendar immediately
-  buildSettings(); // the Rows range may have changed
+  tick();
+  buildSettings();
+  markDirty();
   saveSoon();
 }
 function removeWidget(id) {
   const idx = state.widgets.findIndex((w) => w.id === id);
   if (idx < 0) return;
-  const label = widgetLabel(state.widgets[idx]); // before it leaves the list, or the number reads 0
-  const [gone] = state.widgets.splice(idx, 1);
+  const label = widgetLabel(state.widgets[idx]);
+  const gone = state.widgets.splice(idx, 1)[0];
   selected = null;
   renderWidgets();
   refreshWidgets();
   save();
-  toast(`Removed ${label}`, () => {
+  toast("Removed " + label, () => {
     state.widgets.splice(Math.min(idx, state.widgets.length), 0, gone);
-    packWidgets(state.widgets, S().layout);
+    packWidgets(state.widgets, S().layout, true);
     selected = gone.id;
     renderWidgets();
     refreshWidgets();
   });
 }
 function refreshWidgets() {
-  packWidgets(state.widgets, S().layout);
-  applyVisibility(); // a link collection counts as visible only when it has tiles (or while arranging)
+  packWidgets(state.widgets, S().layout, true);
+  applyVisibility();
   applyLayout();
   renderOverlays();
   renderWidgetsBlock();
   tick();
   loadAllWeather();
+  markDirty();
   saveSoon();
 }
 
-// While the Layout or Widgets section is open, each widget gets a dashed outline you can click to select it.
+let widgetDrag = null;
+function dropIndicator() {
+  let d = $("#dropcell");
+  if (!d) { d = h("div"); d.id = "dropcell"; d.hidden = true; stage.append(d); }
+  return d;
+}
+function cellFromPoint(x, y) {
+  const L = S().layout, cs = getComputedStyle(stage);
+  const rect = stage.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const cols = cs.gridTemplateColumns.split(" ").map(parseFloat).filter((n) => Number.isFinite(n));
+  const rows = cs.gridTemplateRows.split(" ").map(parseFloat).filter((n) => Number.isFinite(n));
+  if (cols.length !== L.cols || rows.length !== L.rows) return null;
+  const lx = ((x - rect.left) / rect.width) * stage.offsetWidth;
+  const ly = ((y - rect.top) / rect.height) * stage.offsetHeight;
+  const gx = parseFloat(cs.columnGap) || 0, gy = parseFloat(cs.rowGap) || 0;
+  const find = (v, tracks, gap, pad) => {
+    let p = pad;
+    for (let i = 0; i < tracks.length; i++) {
+      if (v < p + tracks[i] + gap / 2) return i;
+      p += tracks[i] + gap;
+    }
+    return tracks.length - 1;
+  };
+  const c = find(lx, cols, gx, parseFloat(cs.paddingLeft) || 0);
+  const r = find(ly, rows, gy, parseFloat(cs.paddingTop) || 0);
+  if (r < 0 || c < 0 || r >= L.rows || c >= L.cols) return null;
+  return [r, c];
+}
+function endWidgetDrag() {
+  widgetDrag = null;
+  document.body.classList.remove("widget-dragging");
+  const d = $("#dropcell");
+  if (d) d.hidden = true;
+  $$(".overlay.dragging", stage).forEach((e) => e.classList.remove("dragging"));
+}
+stage.addEventListener("dragover", (e) => {
+  if (!widgetDrag) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "move";
+  const cell = cellFromPoint(e.clientX, e.clientY);
+  const d = dropIndicator();
+  if (!cell) { d.hidden = true; return; }
+  d.hidden = false;
+  d.style.gridRow = (cell[0] + 1) + " / span 1";
+  d.style.gridColumn = (cell[1] + 1) + " / span 1";
+});
+stage.addEventListener("drop", (e) => {
+  if (!widgetDrag) return;
+  e.preventDefault();
+  const id = widgetDrag, cell = cellFromPoint(e.clientX, e.clientY);
+  endWidgetDrag();
+  if (!cell) return;
+  selected = id;
+  commitPlacement(() => moveWidget(id, cell[0], cell[1]), "Moved " + (widgetLabel(widgetById(id)) || "widget"));
+});
+stage.addEventListener("dragleave", (e) => {
+  if (widgetDrag && !stage.contains(e.relatedTarget)) { const d = $("#dropcell"); if (d) d.hidden = true; }
+});
+
 function renderOverlays() {
   const box = $("#overlays");
+  if (!box) return;
   box.replaceChildren();
   if (!layoutEdit) return;
   state.widgets.forEach((w, i) => {
-    const b = h("button", "overlay" + (w.id === selected ? " selected" : ""), widgetLabel(w));
+    const off = w.on === false;
+    const b = h("button", "overlay" + (w.id === selected ? " selected" : "") + (off ? " isoff" : ""), widgetLabel(w) + (off ? " · off" : ""));
     b.type = "button";
-    b.style.gridArea = "a" + i;
-    b.addEventListener("click", () => {
-      if (selected === w.id) selectWidget(null, false);
-      else selectWidget(w.id, true);
+    if (!off) b.style.gridArea = "a" + i;
+    else { b.style.gridArea = "auto"; b.style.display = "none"; }
+    b.draggable = !off;
+    b.title = "Drag to another cell to move or swap. Click to select.";
+    b.addEventListener("click", () => { selectWidget(selected === w.id ? null : w.id, selected !== w.id); });
+    b.addEventListener("dragstart", (e) => {
+      widgetDrag = w.id;
+      document.body.classList.add("widget-dragging");
+      b.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", w.id);
     });
+    b.addEventListener("dragend", endWidgetDrag);
     box.append(b);
   });
 }
@@ -828,58 +1322,67 @@ function selectWidget(id, reveal) {
   if (!reveal) return;
   const sec = $$("#setBody details.sec").find((d) => d.firstChild.textContent === "Widgets");
   if (sec) sec.open = true;
-  $(".wcard.open", wblock)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  const open = wblock && $(".wcard.open", wblock);
+  if (open) open.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
-// layoutEdit = the panel is open on a section that is about arranging widgets
 function syncLayoutEdit() {
-  const want = panel.classList.contains("open") &&
-    $$("#setBody details.sec[open]").some((d) => ["Layout", "Widgets"].includes(d.firstChild.textContent));
+  const want = panel.classList.contains("open");
   if (want !== layoutEdit) {
     layoutEdit = want;
     document.body.classList.toggle("layout-edit", want);
+    if (!want) endWidgetDrag();
     applyVisibility();
     applyLayout();
     renderOverlays();
   }
   fitZoom();
 }
-
-// While arranging, the whole page frame is scaled down to sit in the space left of the panel, so every row
-// is visible at once. Only a transform changes (no layout work); the frame keeps its real size, so what you
-// see is the page exactly as it will look, just smaller. A ResizeObserver re-fits when rows or content change.
+function zoomMath(vw, vh, panelW, x0, y0) {
+  const pad = 28, aw = vw - panelW - pad * 2, ah = vh - pad * 2;
+  const s = Math.max(0.2, Math.min(1, aw / vw, ah / vh));
+  return { s, zx: pad + (aw - vw * s) / 2 - x0 * (1 - s), zy: pad + (ah - vh * s) / 2 - y0 * (1 - s) };
+}
 function fitZoom() {
   const on = layoutEdit;
   document.body.classList.toggle("fit", on);
   if (!on) { for (const p of ["--zs", "--zx", "--zy"]) stage.style.removeProperty(p); return; }
-  const pad = 28, aw = innerWidth - panel.offsetWidth - pad * 2, ah = innerHeight - pad * 2;
-  const W = stage.offsetWidth, H = stage.offsetHeight;
-  const s = Math.max(0.2, Math.min(1, aw / W, ah / H));
-  document.documentElement.scrollTop = 0;
-  stage.style.setProperty("--zs", s.toFixed(4));
-  stage.style.setProperty("--zx", (pad + (aw - W * s) / 2 - stage.offsetLeft).toFixed(1) + "px");
-  stage.style.setProperty("--zy", (pad + (ah - H * s) / 2 - stage.offsetTop).toFixed(1) + "px");
+  const de = document.documentElement;
+  const z = zoomMath(de.clientWidth, de.clientHeight, panel.offsetWidth, stage.offsetLeft, stage.offsetTop);
+  stage.style.setProperty("--zs", z.s.toFixed(4));
+  stage.style.setProperty("--zx", z.zx.toFixed(1) + "px");
+  stage.style.setProperty("--zy", z.zy.toFixed(1) + "px");
 }
-new ResizeObserver(fitZoom).observe(stage); // content-box size ignores transforms, so this cannot feed back on itself
+new ResizeObserver(fitZoom).observe(stage);
 addEventListener("resize", fitZoom);
 addEventListener("resize", scheduleFit);
 
 function widgetCard(w) {
-  const L = S().layout, open = w.id === selected, card = h("div", "wcard" + (open ? " open" : ""));
+  const L = S().layout, open = w.id === selected, off = w.on === false;
+  const card = h("div", "wcard" + (open ? " open" : "") + (off ? " isoff" : ""));
+  const top = h("div", "wtop");
   const head = h("button", "whead", widgetLabel(w));
   head.type = "button";
   head.title = widgetLabel(w);
   head.setAttribute("aria-expanded", String(open));
   head.addEventListener("click", () => { selected = open ? null : w.id; renderOverlays(); renderWidgetsBlock(); });
-  card.append(head);
+  top.append(head, h("span", "wtag" + (off ? "" : " on"), off ? "Off" : "On"));
+  card.append(top);
   if (!open) return card;
 
-  const btn = (label, on, fn, cls = "") => {
-    const b = h("button", "btn cell " + cls + (on ? " on" : ""), label);
+  const btn = (label, on, fn, cls) => {
+    const b = h("button", "btn cell " + (cls || "") + (on ? " on" : ""), label);
     b.type = "button";
     b.addEventListener("click", fn);
     return b;
   };
-  const group = (title, cls, kids) => { const d = h("div"); d.append(h("h3", "", title)); const g = h("div", "cells " + cls); g.append(...kids); d.append(g); return d; };
+  const group = (title, cls, kids) => {
+    const d = h("div");
+    d.append(h("h3", "", title));
+    const g = h("div", "cells " + cls);
+    g.append(...kids);
+    d.append(g);
+    return d;
+  };
   const field = (text, ph, val, on) => {
     const l = h("label", "wfield"), i = h("input");
     i.type = "text"; i.placeholder = ph; i.value = val; i.autocomplete = "off"; i.spellcheck = false;
@@ -887,65 +1390,130 @@ function widgetCard(w) {
     l.append(h("span", "", text), i);
     return l;
   };
-  const act = (label, fn, cls = "") => { const b = h("button", "btn " + cls, label); b.type = "button"; b.addEventListener("click", fn); return b; };
+  const act = (label, fn, cls) => { const b = h("button", "btn " + (cls || ""), label); b.type = "button"; b.addEventListener("click", fn); return b; };
   const a = w.align, body = h("div", "wbody");
 
-  // options that belong to this one widget
+  const sw = h("label", "switch" + (off ? "" : " on"));
+  const swi = h("input");
+  swi.type = "checkbox"; swi.checked = !off;
+  swi.addEventListener("change", () => {
+    w.on = swi.checked;
+    if (w.on && !Array.isArray(w.pos)) w.pos = freeCell() || [0, 0];
+    refreshWidgets();
+  });
+  const swtxt = h("span");
+  swtxt.append(document.createTextNode("Enabled"), h("small", "", "Presets remember this switch. Off keeps its position and span for later."));
+  sw.append(swi, swtxt);
+  body.append(sw);
+
   if (w.type === "time") {
     body.append(
-      field("Label (optional)", "e.g. Istanbul", w.opts.region, (i) => { w.opts.region = i.value.trim().slice(0, 40); saveSoon(); tick(); renderWidgetsBlock(); renderOverlays(); }),
-      field("Time zone (empty = default from Clock & date)", "Europe/Istanbul or UTC+3", w.opts.tz, (i) => { w.opts.tz = fixTz("")(i.value); saveSoon(); tick(); renderWidgetsBlock(); renderOverlays(); }),
+      field("Label (optional)", "e.g. Istanbul", w.opts.region, (i) => { w.opts.region = i.value.trim().slice(0, 40); markDirty(); saveSoon(); tick(); renderWidgetsBlock(); renderOverlays(); }),
+      field("Time zone (empty = default from Clock & date)", "Europe/Istanbul or UTC+3", w.opts.tz, (i) => { w.opts.tz = fixTz("")(i.value); markDirty(); saveSoon(); tick(); renderWidgetsBlock(); renderOverlays(); })
     );
   } else if (w.type === "weather") {
-    body.append(field("City (empty = default from Weather)", "e.g. Izmir", w.opts.city, (i) => { w.opts.city = i.value.trim().slice(0, 80); saveSoon(); loadWeather(w, true); renderWidgetsBlock(); renderOverlays(); }));
+    body.append(field("City (empty = default from Weather)", "e.g. Izmir", w.opts.city, (i) => { w.opts.city = i.value.trim().slice(0, 80); markDirty(); saveSoon(); loadWeather(w, true); renderWidgetsBlock(); renderOverlays(); }));
   } else if (w.type === "calendar") {
     const sel = h("label", "wfield"), s = h("select");
-    for (const [v, t] of [["auto", "Language default"], ["mon", "Monday"], ["sun", "Sunday"]]) { const o = h("option", "", t); o.value = v; s.append(o); }
+    for (const pair of [["auto", "Language default"], ["mon", "Monday"], ["sun", "Sunday"]]) {
+      const o = h("option", "", pair[1]); o.value = pair[0]; s.append(o);
+    }
     s.value = w.opts.weekStart;
-    s.addEventListener("change", () => { w.opts.weekStart = s.value; renderCalendar(w); scheduleFit(); saveSoon(); });
+    s.addEventListener("change", () => { w.opts.weekStart = s.value; renderCalendar(w); scheduleFit(); markDirty(); saveSoon(); });
     sel.append(h("span", "", "Week starts on"), s);
     const wl = h("label", "wcheck"), wi = h("input");
     wi.type = "checkbox"; wi.checked = w.opts.weekNums;
-    wi.addEventListener("change", () => { w.opts.weekNums = wi.checked; renderCalendar(w); scheduleFit(); saveSoon(); });
+    wi.addEventListener("change", () => { w.opts.weekNums = wi.checked; renderCalendar(w); scheduleFit(); markDirty(); saveSoon(); });
     wl.append(wi, document.createTextNode("Show week numbers"));
-    body.append(sel, wl, h("p", "note", "Weekday and month names follow the Clock & date language."));
+    body.append(sel, wl);
   } else if (w.type === "links") {
     const row = h("div", "wactions");
     row.append(
       act("Add link…", () => { lastLinksId = w.id; openEditor(null, "link", w); }),
       act("Add group…", () => { lastLinksId = w.id; openEditor(null, "group", w); }),
-      act("Edit tiles on the page", () => { lastLinksId = w.id; closeSettings(); setEditing(true); }),
+      act("Edit tiles on the page", () => { lastLinksId = w.id; closeSettings(); setEditing(true); })
     );
     body.append(row, h("p", "note", "This collection has its own tiles; drag tiles between collections while editing."));
   } else {
     body.append(h("p", "note", "Your name, language and custom greetings are in the Greeting section."));
   }
 
-  // greeting overlay: share this cell instead of using a row of its own
   if (w.type !== "greeting") {
     const gl = h("label", "wcheck"), gi = h("input");
     gi.type = "checkbox"; gi.checked = !!w.greet;
     gi.addEventListener("change", () => { w.greet = gi.checked; refreshWidgets(); });
-    gl.append(gi, document.createTextNode("Show greeting here (uses the Greeting settings)"));
+    gl.append(gi, document.createTextNode("Show greeting here"));
     body.append(gl);
   }
 
-  // where it sits
-  const posCells = [];
-  for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) {
-    const occ = occupant(r, c);
-    posCells.push(btn(occ ? CELL[occ.type] : "", occ === w, () => { clickCell(w.id, r, c); refreshWidgets(); }, occ && occ !== w ? "other" : ""));
+  const sp = spanMap(state.widgets, L).get(w.id) || [w.pos ? w.pos[0] : 0, w.pos ? w.pos[0] : 0, w.pos ? w.pos[1] : 0, w.pos ? w.pos[1] : 0];
+  const posWrap = h("div");
+  posWrap.append(h("h3", "", "Position"));
+  posWrap.append(h("p", "note", off ? "This widget is off. Click any cell to place it and switch it back on." : "Filled = this widget. Click a filled edge to shrink, a dashed neighbour to grow, any other cell to move there."));
+  const posCells = h("div", "cells");
+  posCells.style.gridTemplateColumns = "repeat(" + L.cols + ", 1fr)";
+  for (let r = 0; r < L.rows; r++) {
+    for (let c = 0; c < L.cols; c++) {
+      const rr = r, cc = c;
+      const occ = occupant(rr, cc);
+      const mine = occ === w;
+      const adjacent = !mine && !off && rr >= sp[0] - 1 && rr <= sp[1] + 1 && cc >= sp[2] - 1 && cc <= sp[3] + 1;
+      const cls = mine ? "mine" : occ ? "other" : adjacent ? "grow" : "free";
+      const label = occ ? CELL[occ.type] : adjacent ? "+" : "·";
+      const b = btn(label, false, () => { commitPlacement(() => clickCell(w.id, rr, cc), "Placement updated"); }, cls);
+      b.title = mine ? "Row " + (rr + 1) + ", column " + (cc + 1) + " — shrink from this edge"
+        : occ ? "Swap with " + widgetLabel(occ)
+        : "Move to row " + (rr + 1) + ", column " + (cc + 1);
+      b.setAttribute("aria-label", b.title);
+      posCells.append(b);
+    }
   }
-  const posGrid = group("Position (click adjacent to grow, inside to shrink)", "", posCells);
-  posGrid.lastChild.style.gridTemplateColumns = `repeat(${L.cols}, 1fr)`;
-  const boxCells = [];
-  for (const v of A) for (const hh of A) boxCells.push(btn("", a.h === hh && a.v === v, () => { a.h = hh; a.v = v; refreshWidgets(); }));
-  body.append(
-    posGrid,
-    group("Align box", "three", boxCells),
-    group("Align text", "three", ["left", "center", "right"].map((t) => btn(t[0].toUpperCase() + t.slice(1), a.t === t, () => { a.t = t; refreshWidgets(); }))),
-    act("Remove this widget", () => removeWidget(w.id), "danger"),
+  posWrap.append(posCells);
+
+  const tools = h("div", "wactions");
+  const pad = h("div", "pad");
+  const arrow = (label, dr, dc, area) => {
+    const b = h("button", "btn", label);
+    b.type = "button";
+    b.style.gridArea = area;
+    b.title = "Move " + label;
+    b.setAttribute("aria-label", "Move " + label);
+    b.addEventListener("click", () => { commitPlacement(() => moveWidget(w.id, (w.pos ? w.pos[0] : 0) + dr, (w.pos ? w.pos[1] : 0) + dc), "Moved " + widgetLabel(w)); });
+    return b;
+  };
+  pad.append(arrow("↑", -1, 0, "1 / 2"), arrow("←", 0, -1, "2 / 1"), arrow("↓", 1, 0, "2 / 2"), arrow("→", 0, 1, "2 / 3"));
+  const stepper = (text, getVal, delta) => {
+    const s = h("div", "step");
+    s.append(h("span", "plabel", text));
+    const minus = h("button", "btn", "−"), plus = h("button", "btn", "+");
+    minus.type = plus.type = "button";
+    minus.title = text + " −1"; plus.title = text + " +1";
+    minus.addEventListener("click", () => { commitPlacement(() => delta(-1), "Size updated"); });
+    plus.addEventListener("click", () => { commitPlacement(() => delta(1), "Size updated"); });
+    s.append(minus, h("b", "", String(getVal())), plus);
+    return s;
+  };
+  tools.append(h("span", "plabel", "Move"), pad,
+    stepper("Rows", () => w.size[0], (d) => resizeWidget(w.id, d, 0)),
+    stepper("Cols", () => w.size[1], (d) => resizeWidget(w.id, 0, d)));
+  const quick = h("div", "wactions");
+  quick.append(
+    act("Fill row", () => { commitPlacement(() => resizeWidget(w.id, 0, L.cols - (w.pos ? w.pos[1] : 0) - w.size[1]), "Filled row"); }),
+    act("Fill column", () => { commitPlacement(() => resizeWidget(w.id, L.rows - (w.pos ? w.pos[0] : 0) - w.size[0], 0), "Filled column"); }),
+    act("Single cell", () => { commitPlacement(() => { if (w.size[0] === 1 && w.size[1] === 1) return false; w.size = [1, 1]; w.on = true; return true; }, "Reset size"); })
   );
+  posWrap.append(tools, quick);
+
+  const boxCells = [];
+  for (const v of A) for (const hh of A) {
+    const vv = v, hhh = hh;
+    boxCells.push(btn("", a.h === hhh && a.v === vv, () => { a.h = hhh; a.v = vv; refreshWidgets(); }));
+  }
+  const textCells = ["left", "center", "right"].map((t) =>
+    btn(t[0].toUpperCase() + t.slice(1), a.t === t, () => { a.t = t; refreshWidgets(); }));
+
+  body.append(posWrap, group("Align box", "three", boxCells), group("Align text", "three", textCells),
+    act("Remove this widget", () => removeWidget(w.id), "danger"));
   card.append(body);
   return card;
 }
@@ -959,36 +1527,37 @@ function renderWidgetsBlock() {
     b.addEventListener("click", () => addWidget(t));
     bar.append(b);
   }
-  wblock.replaceChildren(add, ...(state.widgets.length ? state.widgets.map(widgetCard) : [h("p", "note", "No widgets yet. Add one above.")]));
+  const bulk = h("div", "wactions");
+  const allOn = h("button", "btn", "All on"), allOff = h("button", "btn", "All off");
+  allOn.type = allOff.type = "button";
+  allOn.addEventListener("click", () => { state.widgets.forEach((w) => { w.on = true; if (!Array.isArray(w.pos)) w.pos = [0, 0]; }); refreshWidgets(); });
+  allOff.addEventListener("click", () => { state.widgets.forEach((w) => { w.on = false; }); refreshWidgets(); });
+  bulk.append(h("span", "plabel", "Quick"), allOn, allOff);
+  wblock.replaceChildren(add, bulk, ...(state.widgets.length ? state.widgets.map(widgetCard) : [h("p", "note", "No widgets yet. Add one above.")]));
 }
 
-// ---- clock, date, greeting ---------------------------------------------------------------------------
 let clockTimer = 0;
-// Intl formatters are costly to construct and the clocks ask for the same ones every second: cache them.
 const dtfCache = new Map();
 const dtf = (loc, o) => {
   const k = loc + "|" + JSON.stringify(o);
   let f = dtfCache.get(k);
-  if (!f) dtfCache.set(k, f = new Intl.DateTimeFormat(loc, o));
+  if (!f) { f = new Intl.DateTimeFormat(loc, o); dtfCache.set(k, f); }
   return f;
 };
-// Resolve a zone to something Intl can format: an IANA name as is, a fixed offset as UTC on a shifted instant.
 function inZone(now, tz) {
   const off = tz && tz !== "auto" ? parseOffset(tz) : null;
   if (off) return { date: new Date(now.getTime() + off.min * 60000), zone: "UTC" };
   if (tz && tz !== "auto" && tzOk(tz)) return { date: now, zone: tz };
   return { date: now, zone: undefined };
 }
-// A Date whose local getters read the wall-clock time of `tz` (what strftime-style tokens need).
-// The zone's numeric fields come from formatToParts (no locale-string parsing). The date is built at noon, which
-// never falls into the local DST gap, and getHours() is overridden with the zone's real hour for the greeting.
 const zoned = (now, tz) => {
   const z = inZone(now, tz);
   if (!z.zone) return now;
   const p = {};
-  for (const x of dtf("en-US", { timeZone: z.zone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" }).formatToParts(z.date)) p[x.type] = +x.value;
+  const parts = dtf("en-US", { timeZone: z.zone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23" }).formatToParts(z.date);
+  for (const x of parts) p[x.type] = +x.value;
   const d = new Date(p.year, p.month - 1, p.day, 12);
-  d.setFullYear(p.year); // years 0-99 would otherwise be read as 1900-1999
+  d.setFullYear(p.year);
   const hr = p.hour % 24;
   d.getHours = () => hr;
   return d;
@@ -1001,49 +1570,48 @@ function clockParts(now, tz) {
   const parts = dtf(localeOf("clock"), o).formatToParts(z.date);
   return {
     text: parts.filter((p) => p.type !== "dayPeriod").map((p) => p.value).join("").trim(),
-    period: parts.find((p) => p.type === "dayPeriod")?.value || "",
+    period: (parts.find((p) => p.type === "dayPeriod") || {}).value || "",
   };
 }
-// Custom date tokens, a subset of strftime as in Bonjourr
 const p2 = (n) => String(n).padStart(2, "0");
 const dloc = (d, o) => d.toLocaleDateString(localeOf("clock"), o);
-const TOKENS = {
-  a: (d) => dloc(d, { weekday: "short" }), A: (d) => dloc(d, { weekday: "long" }),
-  w: (d) => d.getDay(), u: (d) => d.getDay() || 7,
-  d: (d) => p2(d.getDate()), e: (d) => d.getDate(),
-  o: (d) => { const n = d.getDate(); return [11, 12, 13].includes(n % 100) ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"; },
-  j: (d) => String(Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5)).padStart(3, "0"),
-  V: (d) => p2(isoWeek(d)),
-  b: (d) => dloc(d, { month: "short" }), B: (d) => dloc(d, { month: "long" }),
-  m: (d) => p2(d.getMonth() + 1), y: (d) => p2(d.getFullYear() % 100), Y: (d) => d.getFullYear(),
-};
 function isoWeek(d) {
   const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
   t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
   return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7);
 }
+const TOKENS = {
+  a: (d) => dloc(d, { weekday: "short" }), A: (d) => dloc(d, { weekday: "long" }),
+  w: (d) => d.getDay(), u: (d) => d.getDay() || 7,
+  d: (d) => p2(d.getDate()), e: (d) => d.getDate(),
+  o: (d) => { const n = d.getDate(); return [11, 12, 13].includes(n % 100) ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"); },
+  j: (d) => String(Math.floor((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 0)) / 864e5)).padStart(3, "0"),
+  V: (d) => p2(isoWeek(d)),
+  b: (d) => dloc(d, { month: "short" }), B: (d) => dloc(d, { month: "long" }),
+  m: (d) => p2(d.getMonth() + 1), y: (d) => p2(d.getFullYear() % 100), Y: (d) => d.getFullYear(),
+};
 const strftime = (d, f) => f.replace(/%([a-zA-Z%])/g, (m, t) => (t === "%" ? "%" : TOKENS[t] ? String(TOKENS[t](d)) : m));
 function dateText(now, tz) {
   const d = S().date, z = inZone(now, tz), loc = localeOf("clock");
-  const f = (o) => dtf(loc, z.zone ? { ...o, timeZone: z.zone } : o).format(z.date);
+  const f = (o) => dtf(loc, z.zone ? Object.assign({}, o, { timeZone: z.zone }) : o).format(z.date);
   const wd = f({ weekday: "long" }), day = f({ day: "numeric" }), m = f({ month: "long" });
   switch (d.format) {
-    case "eu": return `${wd} ${day} ${m}`;
-    case "us": return `${wd}, ${m} ${day}`;
-    case "cn": return `${m} ${day} ${wd}`;
+    case "eu": return wd + " " + day + " " + m;
+    case "us": return wd + ", " + m + " " + day;
+    case "cn": return m + " " + day + " " + wd;
     case "custom": return strftime(zoned(now, tz), d.custom || "%A, %B %e");
     default: return f({ weekday: "long", month: "long", day: "numeric" });
   }
 }
-const SWEET = Math.random() > 0.8; // 1 in 5 page loads says "Sweet dreams" at night, like Bonjourr
+const SWEET = Math.random() > 0.8;
 function greetingText(hr) {
   const g = S().greeting;
   const p = hr < 3 ? "evening" : hr < 5 ? "night" : hr < 12 ? "morning" : hr < 18 ? "afternoon" : "evening";
   const custom = g.custom && g.texts[p];
-  if (custom) return custom.replaceAll("$name", g.name).replace(/[\s,]+$/, "");
+  if (custom) return custom.split("$name").join(g.name).replace(/[\s,]+$/, "");
   const t = tr(localeOf("greeting")).g;
   const base = { morning: t[0], afternoon: t[1], evening: t[2], night: SWEET ? t[4] : t[3] }[p];
-  return g.name ? `${base}, ${g.name}` : base;
+  return g.name ? base + ", " + g.name : base;
 }
 function clockList(w) {
   const c = S().clock;
@@ -1052,10 +1620,6 @@ function clockList(w) {
   if (!list.length) list.push({ region: "", tz: c.tz });
   return list;
 }
-// Clock text is drawn as one fixed-width cell per glyph, so the box never changes size when digits change,
-// whatever the font (not every font ships `tnum`, and the serif/fallback fonts often do not).
-// Only cells whose character changed are touched; --nd / --ns reserve the width of a full "HH:MM[:SS]" so a
-// 12-hour "9:05" (one digit fewer) does not resize the widget either.
 function setClockText(el, text, seconds) {
   const chars = [...text];
   const cls = (ch) => (/\p{Nd}/u.test(ch) ? "d" : /\s/.test(ch) ? "sp" : "sep");
@@ -1070,12 +1634,14 @@ function setClockText(el, text, seconds) {
 function tick() {
   clearTimeout(clockTimer);
   const s = S(), c = s.clock, now = new Date();
-  const times = widgetsOf("time");
+  const times = widgetsOf("time").filter((w) => w.on !== false);
   for (const w of times) {
     const shell = shellOf(w.id);
     if (!shell) continue;
-    const list = clockList(w), box = $(".clocks", shell), sig = JSON.stringify(list);
-    if (box.dataset.sig !== sig) { // rebuild only when the set of clocks changes
+    const list = clockList(w), box = $(".clocks", shell);
+    if (!box) continue;
+    const sig = JSON.stringify(list);
+    if (box.dataset.sig !== sig) {
       box.dataset.sig = sig;
       box.classList.toggle("multi", list.length > 1);
       box.replaceChildren(...list.map(() => {
@@ -1089,28 +1655,32 @@ function tick() {
       scheduleFit();
     }
     $$(".clk", box).forEach((k, i) => {
-      const { region, tz } = list[i], t = $(".clock", k), d = $(".date", k), r = $(".region", k);
-      r.textContent = region; r.hidden = !region;
+      const item = list[i];
+      if (!item) return;
+      const t = $(".clock", k), d = $(".date", k), r = $(".region", k);
+      r.textContent = item.region; r.hidden = !item.region;
       t.hidden = !c.show; d.hidden = !s.date.show;
       if (c.show) {
-        const p = clockParts(now, tz);
+        const p = clockParts(now, item.tz);
         setClockText($(".ct", t), p.text, c.seconds);
         $(".cp", t).textContent = c.hour12 && c.ampm ? p.period : "";
       }
-      if (s.date.show) d.textContent = dateText(now, tz);
+      if (s.date.show) d.textContent = dateText(now, item.tz);
     });
   }
-  // greeting: standalone widgets plus overlays riding inside other widgets' cells
   const g = s.greeting;
-  const overlays = state.widgets.filter((w) => w.greet && w.type !== "greeting");
+  const overlays = state.widgets.filter((w) => w.on !== false && w.greet && w.type !== "greeting");
   if (g.show || overlays.length) {
     const drive = times.length ? clockList(times[0])[0].tz : c.tz;
     const driveHr = zoned(now, drive).getHours();
-    if (g.show) for (const w of widgetsOf("greeting")) {
-      const e = shellOf(w.id);
-      if (!e) continue;
-      const el = $(".greet", e), text = greetingText(driveHr);
-      if (el.textContent !== text) { el.textContent = text; scheduleFit(); }
+    if (g.show) {
+      for (const w of widgetsOf("greeting")) {
+        if (w.on === false) continue;
+        const e = shellOf(w.id);
+        if (!e) continue;
+        const el = $(".greet", e), text = greetingText(driveHr);
+        if (el && el.textContent !== text) { el.textContent = text; scheduleFit(); }
+      }
     }
     for (const w of overlays) {
       const e = shellOf(w.id);
@@ -1122,25 +1692,28 @@ function tick() {
       if (el.textContent !== text) { el.textContent = text; scheduleFit(); }
     }
   }
-  // calendar: re-render when the day rolls over (initial render happens here too)
   const todayKey = now.toDateString();
   for (const w of widgetsOf("calendar")) {
-    const box = $(".cal", shellOf(w.id) || document.createElement("i"));
+    if (w.on === false) continue;
+    const shell = shellOf(w.id);
+    const box = shell && $(".cal", shell);
     if (box && box.dataset.day !== todayKey) { renderCalendar(w); scheduleFit(); }
   }
-  const wait = c.show && c.seconds ? 1000 - now.getMilliseconds() + 20 : 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50;
+  const wait = c.show && c.seconds
+    ? 1000 - now.getMilliseconds() + 20
+    : 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50;
   clockTimer = setTimeout(tick, wait);
 }
 
-// ---- calendar -----------------------------------------------------------------------------------------
-const calView = new Map(); // widget id -> {y, m}; absent = the current month
+const calView = new Map();
 function weekStartOf(w) {
   if (w.opts.weekStart === "mon") return 1;
   if (w.opts.weekStart === "sun") return 0;
   try {
-    const wi = new Intl.Locale(localeOf("clock")).getWeekInfo?.();
-    if (wi) return wi.firstDay % 7; // 1 = Monday … 7 = Sunday -> 0
-  } catch { /* fall through */ }
+    const loc = new Intl.Locale(localeOf("clock"));
+    const wi = loc.getWeekInfo ? loc.getWeekInfo() : loc.weekInfo;
+    if (wi && wi.firstDay) return wi.firstDay % 7;
+  } catch (err) { /* fall through */ }
   return 1;
 }
 function renderCalendar(w) {
@@ -1181,41 +1754,43 @@ function renderCalendar(w) {
   if (w.opts.weekNums) grid.append(h("span", "cal-dow", "#"));
   const dowFmt = dtf(loc, { weekday: "short" });
   for (let i = 0; i < 7; i++) {
-    const ref = new Date(2024, 0, 7 + ((ws + i) % 7)); // 7 Jan 2024 was a Sunday
+    const ref = new Date(2024, 0, 7 + ((ws + i) % 7));
     grid.append(h("span", "cal-dow", dowFmt.format(ref)));
   }
   const todayKey = now.toDateString();
-  const thuOffset = (4 - ws + 7) % 7; // the Thursday of each row defines its ISO week
+  const thuOffset = (4 - ws + 7) % 7;
   for (let i = 0; i < weeks * 7; i++) {
     if (w.opts.weekNums && i % 7 === 0) {
       const th = new Date(start); th.setDate(start.getDate() + i + thuOffset);
       grid.append(h("span", "cal-wn", String(isoWeek(th))));
     }
     const d = new Date(start); d.setDate(start.getDate() + i);
-    const cls = "cal-d" + (d.getMonth() !== view.m ? " out" : "") + ((d.getDay() === 0 || d.getDay() === 6) ? " wknd" : "") + (d.toDateString() === todayKey ? " today" : "");
+    const cls = "cal-d" + (d.getMonth() !== view.m ? " out" : "")
+      + ((d.getDay() === 0 || d.getDay() === 6) ? " wknd" : "")
+      + (d.toDateString() === todayKey ? " today" : "");
     grid.append(h("span", cls, String(d.getDate())));
   }
   box.replaceChildren(head, grid);
   scheduleFit();
 }
-const renderAllCalendars = () => { for (const w of widgetsOf("calendar")) renderCalendar(w); };
+const renderAllCalendars = () => { for (const w of widgetsOf("calendar")) if (w.on !== false) renderCalendar(w); };
 
-// ---- weather (Open-Meteo: no key; results cached for 30 minutes, per city/unit/language) --------------
 const wSeq = new Map();
 const temp = (v) => Math.round(v) + "°" + (S().weather.symbol ? (S().weather.unit === "imperial" ? "F" : "C") : "");
 function effectiveWeather(w) {
   const g = S().weather;
   const city = w.opts.city.trim();
-  return { ...g, mode: city ? "city" : g.mode, city: city || g.city };
+  return Object.assign({}, g, { mode: city ? "city" : g.mode, city: city || g.city });
 }
 async function geocode(name, lang) {
   const u = new URL("https://geocoding-api.open-meteo.com/v1/search");
   u.searchParams.set("name", name);
   u.searchParams.set("count", "1");
-  u.searchParams.set("language", lang); // explicit choice, English by default — never the browser language
-  const r = await fetch(u, { signal: AbortSignal.timeout(10000) }); // never hang on a dead connection
+  u.searchParams.set("language", lang);
+  const r = await fetch(u, { signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error("geocoding " + r.status);
-  const hit = (await r.json()).results?.[0];
+  const j = await r.json();
+  const hit = j.results && j.results[0];
   if (!hit) throw new Error("city not found");
   return { lat: hit.latitude, lon: hit.longitude, place: hit.name };
 }
@@ -1234,7 +1809,7 @@ async function fetchWeather(cfg, key, lang) {
   u.searchParams.set("forecast_days", "4");
   u.searchParams.set("timezone", "auto");
   u.searchParams.set("temperature_unit", cfg.unit === "imperial" ? "fahrenheit" : "celsius");
-  const r = await fetch(u, { signal: AbortSignal.timeout(10000) }); // never hang on a dead connection
+  const r = await fetch(u, { signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error("forecast " + r.status);
   const j = await r.json();
   return {
@@ -1245,8 +1820,7 @@ async function fetchWeather(cfg, key, lang) {
 }
 function weatherMessage(w, text, action) {
   const shell = shellOf(w.id);
-  if (!shell) return;
-  const main = $(".w-main", shell);
+  const main = shell && $(".w-main", shell);
   if (!main) return;
   const p = h("p", "w-msg", text + (action ? " " : ""));
   if (action) { const b = h("button", "", action); b.type = "button"; b.addEventListener("click", openSettings); p.append(b); }
@@ -1255,15 +1829,14 @@ function weatherMessage(w, text, action) {
 }
 function renderWeather(w, d) {
   const shell = shellOf(w.id);
-  if (!shell) return;
-  const main = $(".w-main", shell);
+  const main = shell && $(".w-main", shell);
   if (!main) return;
   const cfg = effectiveWeather(w), loc = localeOf("weather"), t = tr(loc);
-  const [key, icon] = wmo(d.now.code, d.now.day);
+  const pair = wmo(d.now.code, d.now.day);
   const now = h("div", "w-now");
-  now.append(svgIcon(icon), h("span", "w-temp", temp(d.now.temp)));
-  const bits = [t.w[key] || t.w.cloudy];
-  if (cfg.feels) bits.push(t.feels + " " + temp(d.now.feels), `${t.hi} ${temp(d.daily[0].max)} · ${t.lo} ${temp(d.daily[0].min)}`);
+  now.append(svgIcon(pair[1]), h("span", "w-temp", temp(d.now.temp)));
+  const bits = [t.w[pair[0]] || t.w.cloudy];
+  if (cfg.feels) bits.push(t.feels + " " + temp(d.now.feels), t.hi + " " + temp(d.daily[0].max) + " · " + t.lo + " " + temp(d.daily[0].min));
   if (d.place) bits.push(d.place);
   const desc = h("div", "w-desc", bits.join(" · "));
   desc.dir = "auto";
@@ -1273,7 +1846,7 @@ function renderWeather(w, d) {
     const dayFmt = dtf(loc, { weekday: "short" });
     for (const day of d.daily.slice(1, 4)) {
       const cell = h("div", "w-day");
-      cell.append(h("span", "", dayFmt.format(new Date(day.date + "T12:00"))), svgIcon(wmo(day.code)[1]), h("span", "", `${temp(day.max)} / ${temp(day.min)}`));
+      cell.append(h("span", "", dayFmt.format(new Date(day.date + "T12:00"))), svgIcon(wmo(day.code)[1]), h("span", "", temp(day.max) + " / " + temp(day.min)));
       fc.append(cell);
     }
     kids.push(fc);
@@ -1282,12 +1855,13 @@ function renderWeather(w, d) {
   scheduleFit();
 }
 function pruneCache() {
-  const entries = Object.entries(wCache).filter(([, d]) => d && d.now && Date.now() - d.t < 6 * 3600e3);
+  const entries = Object.keys(wCache).map((k) => [k, wCache[k]]).filter((e) => e[1] && e[1].now && Date.now() - e[1].t < 6 * 3600e3);
   entries.sort((a, b) => b[1].t - a[1].t);
-  wCache = Object.fromEntries(entries.slice(0, 12));
+  wCache = {};
+  for (const e of entries.slice(0, 12)) wCache[e[0]] = e[1];
 }
-async function loadWeather(w, force = false) {
-  if (!S().weather.show || !shellOf(w.id)) return;
+async function loadWeather(w, force) {
+  if (w.on === false || !S().weather.show || !shellOf(w.id)) return;
   const cfg = effectiveWeather(w);
   const seq = (wSeq.get(w.id) || 0) + 1;
   wSeq.set(w.id, seq);
@@ -1309,9 +1883,8 @@ async function loadWeather(w, force = false) {
     if (seq === wSeq.get(w.id) && !cached) weatherMessage(w, cfg.mode === "geo" ? "Location is blocked or unavailable." : "Weather unavailable.", "Check Settings");
   }
 }
-const loadAllWeather = (force = false) => { for (const w of widgetsOf("weather")) loadWeather(w, force); };
+const loadAllWeather = (force) => { for (const w of widgetsOf("weather")) loadWeather(w, force); };
 
-// ---- quick links: one collection per links widget -----------------------------------------------------
 const popup = $("#popup");
 let popupFor = null, popupWidget = null, lastLinksId = null;
 function linkNode(a, url) {
@@ -1341,7 +1914,7 @@ function tile(item, w) {
     if (editing) { e.preventDefault(); openEditor(item, null, w); return; }
     if (!isLink) { e.preventDefault(); e.stopPropagation(); togglePopup(item, li, w); }
   });
-  const rm = h("button", "rm", "×"); // shown in edit mode
+  const rm = h("button", "rm", "×");
   rm.type = "button"; rm.title = "Remove"; rm.setAttribute("aria-label", "Remove " + label);
   rm.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); removeItem(item, w); });
   const lab = h("span", "label", label);
@@ -1363,6 +1936,7 @@ function renderGrid(w) {
   if (!shell) return;
   if (popupWidget === w.id) closePopup();
   const ul = $(".grid", shell);
+  if (!ul) return;
   ul.replaceChildren(...w.items.map((it) => tile(it, w)));
   if (editing) ul.append(addTile("link", w), addTile("group", w));
   scheduleFit();
@@ -1371,8 +1945,8 @@ const renderAllGrids = () => { for (const w of widgetsOf("links")) renderGrid(w)
 function setEditing(on) {
   editing = on;
   document.body.classList.toggle("editing", editing);
-  $("#btnEdit").setAttribute("aria-pressed", String(editing));
-  $("#btnEdit").hidden = !editing;
+  const b = $("#btnEdit");
+  if (b) { b.setAttribute("aria-pressed", String(editing)); b.hidden = !editing; }
   applyVisibility();
   applyLayout();
   renderAllGrids();
@@ -1389,23 +1963,27 @@ function entryNode(e) {
   return a;
 }
 function closePopup() {
-  // keyboard users: hand focus back to the group tile that opened the menu
-  const tile = popupFor && popup.contains(document.activeElement) ? $(`li.outer[data-id="${CSS.escape(popupFor)}"] .tile`) : null;
+  if (!popup) return;
+  const back = popupFor && popup.contains(document.activeElement)
+    ? $('li.outer[data-id="' + CSS.escape(popupFor) + '"] .tile') : null;
   popup.hidden = true; popup.replaceChildren(); popupFor = null; popupWidget = null;
-  tile?.focus();
+  if (back) back.focus();
 }
-popup.addEventListener("keydown", (e) => {
-  const items = [...popup.querySelectorAll("a.plink")];
-  if (!items.length) return;
-  const i = items.indexOf(document.activeElement);
-  const n = e.key === "ArrowDown" ? (i + 1) % items.length
-    : e.key === "ArrowUp" ? (i - 1 + items.length) % items.length
-    : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
-  if (n < 0) return;
-  e.preventDefault();
-  items[n].focus();
-});
+if (popup) {
+  popup.addEventListener("keydown", (e) => {
+    const items = [...popup.querySelectorAll("a.plink")];
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    const n = e.key === "ArrowDown" ? (i + 1) % items.length
+      : e.key === "ArrowUp" ? (i - 1 + items.length) % items.length
+      : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : -1;
+    if (n < 0) return;
+    e.preventDefault();
+    items[n].focus();
+  });
+}
 function togglePopup(item, li, w) {
+  if (!popup) return;
   if (popupFor === item.id) return closePopup();
   popup.replaceChildren(...item.entries.map(entryNode));
   popup.hidden = false;
@@ -1414,17 +1992,17 @@ function togglePopup(item, li, w) {
   const below = innerHeight - r.bottom - 12 >= ph;
   popup.style.left = Math.max(8, Math.min(r.left + r.width / 2 - pw / 2, innerWidth - pw - 8)) + "px";
   popup.style.top = (below ? r.bottom + 6 : Math.max(8, r.top - ph - 6)) + "px";
-  popup.querySelector("a")?.focus();
+  const first = popup.querySelector("a");
+  if (first) first.focus();
 }
-document.addEventListener("click", (e) => { if (!popup.hidden && !popup.contains(e.target)) closePopup(); });
+document.addEventListener("click", (e) => { if (popup && !popup.hidden && !popup.contains(e.target)) closePopup(); });
 addEventListener("resize", closePopup);
 addEventListener("scroll", closePopup, { passive: true });
 
-// Drag to reorder within a collection, or to move a tile into another collection.
-let drag = null; // {id, from: widgetId}
+let drag = null;
 function attachGridEvents(ul, widgetId) {
   ul.addEventListener("dragstart", (e) => {
-    const li = e.target.closest?.("li");
+    const li = e.target.closest ? e.target.closest("li") : null;
     if (!li || !editing || !li.dataset.id) return;
     drag = { id: li.dataset.id, from: widgetId };
     e.dataTransfer.effectAllowed = "move";
@@ -1433,20 +2011,22 @@ function attachGridEvents(ul, widgetId) {
   });
   ul.addEventListener("dragover", (e) => { if (drag) e.preventDefault(); });
   ul.addEventListener("drop", async (e) => {
-    e.preventDefault();
     if (!drag) return;
+    e.preventDefault();
+    e.stopPropagation();
     const from = widgetById(drag.from), to = widgetById(widgetId);
     if (!from || !to) return;
     const fi = from.items.findIndex((i) => i.id === drag.id);
     if (fi < 0) return;
-    const li = e.target.closest?.("li");
+    const li = e.target.closest ? e.target.closest("li") : null;
     let ti = li && li.dataset.id ? to.items.findIndex((i) => i.id === li.dataset.id) : to.items.length;
     if (ti < 0) ti = to.items.length;
     if (from === to && fi === ti) return;
-    const [item] = from.items.splice(fi, 1);
+    const item = from.items.splice(fi, 1)[0];
     if (from === to && fi < ti) ti--;
     to.items.splice(ti, 0, item);
     drag = null;
+    markDirty();
     await save();
     renderGrid(from);
     if (to !== from) renderGrid(to);
@@ -1459,16 +2039,16 @@ function attachGridEvents(ul, widgetId) {
     const item = li && w && w.items.find((i) => i.id === li.dataset.id);
     if (!item) return;
     e.preventDefault();
-    showCtx(e.clientX, e.clientY, [["Edit…", () => openEditor(item, null, w)], [item.type === "link" ? "Delete link" : "Delete group", () => removeItem(item, w), true]]);
+    showCtx(e.clientX, e.clientY, [
+      ["Edit…", () => openEditor(item, null, w)],
+      [item.type === "link" ? "Delete link" : "Delete group", () => removeItem(item, w), true],
+    ]);
   });
 }
 
-// ---- link editor ---------------------------------------------------------------------------------------
 const editor = $("#editor");
 let editTarget = null, editType = "link", editWidget = null;
-function activeLinksWidget() {
-  return widgetById(lastLinksId) || widgetsOf("links")[0] || null;
-}
+function activeLinksWidget() { return widgetById(lastLinksId) || widgetsOf("links")[0] || null; }
 function ensureLinksWidget() {
   let w = activeLinksWidget();
   if (!w) {
@@ -1476,22 +2056,24 @@ function ensureLinksWidget() {
     let p = freeCell();
     if (!p && L.rows < MAX_ROWS) { L.rows++; p = freeCell(); }
     if (!p) return null;
-    w = { id: uid(), type: "links", pos: p, size: [1, 1], greet: false, align: { h: "center", v: "center", t: "center" }, opts: {}, items: [] };
+    w = { id: uid(), type: "links", on: true, pos: p, size: [1, 1], greet: false, align: { h: "center", v: "center", t: "center" }, opts: {}, items: [] };
     state.widgets.push(w);
     renderWidgets();
     saveSoon();
   }
+  w.on = true;
   if (!S().links.show) { S().links.show = true; applyVisibility(); applyLayout(); saveSoon(); }
   return w;
 }
 function openEditor(item, type, w) {
+  if (!editor) return;
   editTarget = item || null;
   editWidget = w || activeLinksWidget();
   editType = item ? item.type : (type || "link");
   $("#edTitle").textContent = (item ? "Edit " : "Add ") + (editType === "link" ? "link" : "menu group");
-  $("#edName").value = item?.title || "";
-  $("#edUrl").value = item?.url || "";
-  $("#edEntries").value = item?.entries ? stringifyEntries(item.entries) : "";
+  $("#edName").value = (item && item.title) || "";
+  $("#edUrl").value = (item && item.url) || "";
+  $("#edEntries").value = item && item.entries ? stringifyEntries(item.entries) : "";
   $("#edUrlRow").hidden = editType !== "link";
   $("#edEntriesRow").hidden = $("#edHint").hidden = editType !== "group";
   $("#edDelete").hidden = !item;
@@ -1499,79 +2081,90 @@ function openEditor(item, type, w) {
   editor.showModal();
   $("#edName").focus();
 }
-$("#editForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const title = $("#edName").value.trim();
-  const fail = (msg) => { $("#edError").textContent = msg; $("#edError").hidden = false; };
-  const w = editWidget || ensureLinksWidget();
-  if (!w) return fail("No room on the grid — add a row in Settings → Layout first.");
-  let rec;
-  if (editType === "link") {
-    const url = normUrl($("#edUrl").value);
-    if (!url) return fail("Enter a valid web address.");
-    rec = { type: "link", title, url };
-  } else {
-    const entries = parseEntries($("#edEntries").value);
-    if (!entries.some((x) => x.kind === "link")) return fail("Add at least one link.");
-    if (!title) return fail("Give the group a name.");
-    rec = { type: "group", title, entries };
-  }
-  if (editTarget) Object.assign(editTarget, rec); else w.items.push({ id: uid(), ...rec });
-  await save();
-  editor.close();
-  renderGrid(w);
-  applyVisibility();
-  applyLayout();
-});
-$("#edCancel").addEventListener("click", () => editor.close());
-$("#edDelete").addEventListener("click", async () => {
-  if (!editTarget) return;
-  const t = editTarget, w = editWidget;
-  editor.close();
-  await removeItem(t, w);
-});
-// Removal is immediate with an Undo toast (no confirm() dialog to get blocked or ignored).
+if (editor) {
+  $("#editForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("#edName").value.trim();
+    const fail = (msg) => { $("#edError").textContent = msg; $("#edError").hidden = false; };
+    const w = editWidget || ensureLinksWidget();
+    if (!w) return fail("No room on the grid — add a row in the control rail first.");
+    let rec;
+    if (editType === "link") {
+      const url = normUrl($("#edUrl").value);
+      if (!url) return fail("Enter a valid web address.");
+      rec = { type: "link", title, url };
+    } else {
+      const entries = parseEntries($("#edEntries").value);
+      if (!entries.some((x) => x.kind === "link")) return fail("Add at least one link.");
+      if (!title) return fail("Give the group a name.");
+      rec = { type: "group", title, entries };
+    }
+    if (editTarget) Object.assign(editTarget, rec); else w.items.push(Object.assign({ id: uid() }, rec));
+    markDirty();
+    await save();
+    editor.close();
+    renderGrid(w);
+    applyVisibility();
+    applyLayout();
+  });
+  $("#edCancel").addEventListener("click", () => editor.close());
+  $("#edDelete").addEventListener("click", async () => {
+    if (!editTarget) return;
+    const t = editTarget, w = editWidget;
+    editor.close();
+    await removeItem(t, w);
+  });
+}
 let toastTimer = 0;
-const hideToast = () => { $("#toast").hidden = true; };
+const hideToast = () => { const t = $("#toast"); if (t) t.hidden = true; };
 function toast(msg, undo) {
   const t = $("#toast");
+  if (!t) { console.log("[newtab-links]", msg); return; }
   t.replaceChildren(h("span", "", msg));
   if (undo) {
     const b = h("button", "btn", "Undo");
     b.type = "button";
-    b.addEventListener("click", async () => { undo(); hideToast(); await save(); renderWidgets(); tick(); });
+    b.addEventListener("click", () => { hideToast(); undo(); });
     t.append(b);
   }
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, 7000);
+  toastTimer = setTimeout(hideToast, undo ? 12000 : 6000);
 }
 async function removeItem(item, w) {
   if (!w) return;
   const idx = w.items.indexOf(item);
   if (idx < 0) return;
   w.items.splice(idx, 1);
+  markDirty();
   await save();
   renderGrid(w);
   applyVisibility();
   applyLayout();
-  toast(`Removed “${item.title || (item.url ? hostOf(item.url) : "menu")}”`, () => w.items.splice(Math.min(idx, w.items.length), 0, item));
+  toast("Removed “" + (item.title || (item.url ? hostOf(item.url) : "menu")) + "”", () => {
+    w.items.splice(Math.min(idx, w.items.length), 0, item);
+    save(); renderGrid(w); applyVisibility(); applyLayout();
+  });
 }
 async function removeEntry(item, idx, w) {
-  const [gone] = item.entries.splice(idx, 1);
+  const gone = item.entries.splice(idx, 1)[0];
+  markDirty();
   await save();
   renderGrid(w);
-  toast(`Removed “${gone.title || hostOf(gone.url)}” from ${item.title}`, () => item.entries.splice(Math.min(idx, item.entries.length), 0, gone));
+  toast("Removed “" + (gone.title || hostOf(gone.url)) + "” from " + item.title, () => {
+    item.entries.splice(Math.min(idx, item.entries.length), 0, gone);
+    save(); renderGrid(w);
+  });
 }
-// Right-click menu on entries inside an open group.
 const ctx = $("#ctx");
-const hideCtx = () => { ctx.hidden = true; ctx.replaceChildren(); };
+const hideCtx = () => { if (ctx) { ctx.hidden = true; ctx.replaceChildren(); } };
 function showCtx(x, y, entries) {
-  ctx.replaceChildren(...entries.map(([label, fn, danger]) => {
-    const b = h("button", "cmi" + (danger ? " danger" : ""), label);
+  if (!ctx) return;
+  ctx.replaceChildren(...entries.map((entry) => {
+    const b = h("button", "cmi" + (entry[2] ? " danger" : ""), entry[0]);
     b.type = "button";
     b.setAttribute("role", "menuitem");
-    b.addEventListener("click", () => { hideCtx(); fn(); });
+    b.addEventListener("click", () => { hideCtx(); entry[1](); });
     return b;
   }));
   ctx.hidden = false;
@@ -1579,43 +2172,43 @@ function showCtx(x, y, entries) {
   ctx.style.top = Math.max(8, Math.min(y, innerHeight - ctx.offsetHeight - 8)) + "px";
   ctx.firstChild.focus();
 }
-document.addEventListener("pointerdown", (e) => { if (!ctx.hidden && !ctx.contains(e.target)) hideCtx(); });
+document.addEventListener("pointerdown", (e) => { if (ctx && !ctx.hidden && !ctx.contains(e.target)) hideCtx(); });
 addEventListener("blur", hideCtx);
-popup.addEventListener("contextmenu", (e) => {
-  const a = e.target.closest("a.plink"), w = widgetById(popupWidget);
-  const item = w && w.items.find((i) => i.id === popupFor);
-  if (!a || !item) return;
-  e.preventDefault();
-  const idx = [...popup.children].indexOf(a), links = item.entries.filter((x) => x.kind === "link").length;
-  showCtx(e.clientX, e.clientY, [
-    ["Edit group…", () => openEditor(item, null, w)],
-    links > 1 ? ["Remove from group", () => removeEntry(item, idx, w), true] : ["Delete group", () => removeItem(item, w), true],
-  ]);
-});
-$("#btnEdit").addEventListener("click", () => setEditing(!editing));
+if (popup) {
+  popup.addEventListener("contextmenu", (e) => {
+    const a = e.target.closest("a.plink"), w = widgetById(popupWidget);
+    const item = w && w.items.find((i) => i.id === popupFor);
+    if (!a || !item) return;
+    e.preventDefault();
+    const idx = [...popup.children].indexOf(a);
+    const links = item.entries.filter((x) => x.kind === "link").length;
+    showCtx(e.clientX, e.clientY, [
+      ["Edit group…", () => openEditor(item, null, w)],
+      links > 1 ? ["Remove from group", () => removeEntry(item, idx, w), true] : ["Delete group", () => removeItem(item, w), true],
+    ]);
+  });
+}
+const btnEdit = $("#btnEdit");
+if (btnEdit) btnEdit.addEventListener("click", () => setEditing(!editing));
 
-// ---- appearance ------------------------------------------------------------------------------------------
 const customSheet = new CSSStyleSheet();
 document.adoptedStyleSheets = [customSheet];
-// A fresh MediaQueryList is read on every resolve: a list created at startup goes stale when the page sits in
-// bfcache while something (e.g. a per-site prefers-color-scheme override in userChrome) flips the tab's scheme.
 const darkMQ = () => matchMedia("(prefers-color-scheme: dark)");
 const darkQuery = darkMQ();
 function applyLook() {
   const l = S().look, root = document.documentElement;
-  // Blur fix: resolve the theme here and write it explicitly, so restored (bfcache) pages
-  // never keep a stale light-dark() resolution with a white glow on a dark backdrop.
   root.dataset.theme = l.theme === "auto" ? (darkMQ().matches ? "dark" : "light") : l.theme;
   root.dataset.font = l.font;
   const early = JSON.stringify({ theme: l.theme, bg: l.bg, color: l.color });
-  if (early !== earlyJson) { earlyJson = early; try { localStorage.setItem(EARLY, early); } catch { /* storage blocked */ } }
+  if (early !== earlyJson) { earlyJson = early; try { localStorage.setItem(EARLY, early); } catch (err) { /* blocked */ } }
   root.style.setProperty("--scale", String(l.scale / 100));
   root.style.setProperty("--greet-k", String(l.greetingSize / 100));
   root.style.setProperty("--weather-k", String(l.weatherSize / 100));
   root.style.setProperty("--cal-k", String(l.calendarSize / 100));
   root.style.setProperty("--links-k", String(l.linksSize / 100));
   if (l.accent) {
-    const n = parseInt(l.accent.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+    const n = parseInt(l.accent.slice(1), 16);
+    const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
     root.style.setProperty("--accent", l.accent);
     root.style.setProperty("--accent-fg", lum > 0.6 ? "#1a1a1a" : "#ffffff");
   } else { root.style.removeProperty("--accent"); root.style.removeProperty("--accent-fg"); }
@@ -1623,53 +2216,54 @@ function applyLook() {
   document.body.style.backgroundColor = l.bg === "color" ? l.color : "";
   const src = l.bg === "image" ? bgUrl : l.bg === "link" ? l.bgLink : "";
   const img = !!src;
-  bg.style.backgroundImage = img ? `url("${src}")` : "none";
-  // Blur fix: no permanent scale transform on a full-viewport fixed layer; only scale while blurring.
-  bg.style.filter = img && l.blur ? `blur(${l.blur}px)` : "none";
-  bg.style.transform = img && l.blur ? "scale(1.06)" : "none";
-  dim.style.background = img ? `rgb(0 0 0 / ${l.dim / 100})` : "none";
-  try { customSheet.replaceSync(l.css); } catch { customSheet.replaceSync(""); }
+  if (bg) {
+    bg.style.backgroundImage = img ? 'url("' + src + '")' : "none";
+    bg.style.filter = img && l.blur ? "blur(" + l.blur + "px)" : "none";
+    bg.style.transform = img && l.blur ? "scale(1.06)" : "none";
+  }
+  if (dim) dim.style.background = img ? "rgb(0 0 0 / " + (l.dim / 100) + ")" : "none";
+  try { customSheet.replaceSync(l.css); } catch (err) { customSheet.replaceSync(""); }
   scheduleFit();
 }
-// Re-resolve the scheme only; a full applyLook() is needed just when the resolved theme actually differs.
 const syncTheme = () => {
   if (S().look.theme !== "auto") return;
   const want = darkMQ().matches ? "dark" : "light";
   if (document.documentElement.dataset.theme !== want) applyLook();
 };
 darkQuery.addEventListener("change", syncTheme);
-// Back/forward restores never fire "change" for the scheme the page missed while frozen, so re-resolve then
-// (twice: an override reset by the browser can land a moment after pageshow).
 addEventListener("pageshow", () => { syncTheme(); setTimeout(syncTheme, 300); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) syncTheme(); });
 
-// ---- settings panel ---------------------------------------------------------------------------------------
 const panel = $("#settings"), rows = [];
-const openSettings = () => { panel.inert = false; panel.classList.add("open"); syncLayoutEdit(); };
-const closeSettings = () => { panel.classList.remove("open"); panel.inert = true; syncLayoutEdit(); };
-$("#btnSettings").addEventListener("click", openSettings);
-$("#btnSettingsClose").addEventListener("click", closeSettings);
+const openSettings = () => { if (!panel) return; panel.inert = false; panel.classList.add("open"); syncLayoutEdit(); };
+const closeSettings = () => { if (!panel) return; panel.classList.remove("open"); panel.inert = true; syncLayoutEdit(); };
+const btnSettings = $("#btnSettings");
+if (btnSettings) btnSettings.addEventListener("click", openSettings);
+const btnClose = $("#btnSettingsClose");
+if (btnClose) btnClose.addEventListener("click", closeSettings);
+
 function changed(path) {
   const head = path.split(".")[0];
   if (head === "layout") {
-    if (path === "layout.cols") for (const w of state.widgets) w.pos[1] = Math.min(w.pos[1], S().layout.cols - 1);
-    packWidgets(state.widgets, S().layout);
+    if (path === "layout.cols") for (const w of state.widgets) if (Array.isArray(w.pos)) w.pos[1] = Math.min(w.pos[1], S().layout.cols - 1);
+    packWidgets(state.widgets, S().layout, true);
     renderOverlays();
     renderWidgetsBlock();
   }
   applyVisibility();
   if (head === "clock" || head === "date" || head === "greeting") tick();
-  if (path.startsWith("clock.locale")) renderAllCalendars(); // calendar follows the clock language
-  if (head === "weather") loadAllWeather(/\.(mode|city|unit|locale|localeCustom)$/.test(path)); // display toggles re-render from the cache
-  // labels / radius are CSS-only (applyVisibility); only source and target need a rebuild
+  if (path.indexOf("clock.locale") === 0) renderAllCalendars();
+  if (head === "weather") loadAllWeather(/\.(mode|city|unit|locale|localeCustom)$/.test(path));
   if (path === "links.icons" || path === "links.newTab") renderAllGrids();
   if (head === "look") applyLook();
   applyLayout();
   updateVisibility();
+  syncRail();
 }
 function commit(it, v) {
   if (it.fix) v = it.fix(String(v));
   set(S(), it.k, v);
+  markDirty();
   saveSoon();
   changed(it.k);
   return v;
@@ -1691,7 +2285,7 @@ function control(it) {
     row.append(l);
   } else if (it.t === "select") {
     const l = label(it.l), s = h("select");
-    for (const [v, t] of it.o) { const o = h("option", "", t); o.value = v; s.append(o); }
+    for (const pair of it.o) { const o = h("option", "", pair[1]); o.value = pair[0]; s.append(o); }
     s.value = cur;
     s.addEventListener("change", () => commit(it, s.value));
     l.append(s); row.append(l);
@@ -1713,6 +2307,7 @@ function control(it) {
     if (it.step) i.step = String(it.step);
     i.addEventListener("input", () => { out.textContent = i.value + it.unit; commit(it, Number(i.value)); });
     l.firstChild.after(out); l.append(i); row.append(l);
+    row._sync = () => { const v = get(S(), it.k); i.value = v; out.textContent = v + it.unit; };
   } else if (it.t === "color") {
     row.append(h("span", "", it.l));
     const line = h("div", "line"), i = h("input");
@@ -1737,13 +2332,16 @@ function control(it) {
   } else if (it.t === "seg") {
     row.append(h("span", "", it.l));
     const g = h("div", "seg");
-    for (const [v, t] of it.o) {
-      const b = h("button", "btn" + (v === cur ? " on" : ""), t);
+    for (const pair of it.o) {
+      const v = pair[0];
+      const b = h("button", "btn" + (v === cur ? " on" : ""), pair[1]);
       b.type = "button";
+      b.dataset.v = String(v);
       b.addEventListener("click", () => { commit(it, v); for (const x of g.children) x.classList.toggle("on", x === b); });
       g.append(b);
     }
     row.append(g);
+    row._sync = () => { const v = get(S(), it.k); for (const x of g.children) x.classList.toggle("on", x.dataset.v === String(v)); };
   } else if (it.t === "pair") {
     row.classList.add("pair");
     row.append(control(it.a), control(it.b));
@@ -1755,35 +2353,88 @@ function control(it) {
   }
   return row;
 }
+let railRows = [];
+function syncRail() { for (const r of railRows) if (r._sync) r._sync(); }
+function buildRail() {
+  const rail = h("div", "rail");
+  const head = h("div", "railhead");
+  const L = S().layout;
+  head.append(h("b", "", "Layout"), h("span", "", L.cols + "×" + L.rows + " · live"));
+  rail.append(head);
+  const grid = h("div", "railgrid");
+  railRows = [];
+  for (const it of RAIL) {
+    const row = h("div", "railrow");
+    const c = control(it);
+    row.append(h("span", "", it.l), c);
+    grid.append(row);
+    railRows.push(c);
+    rows.push([it, c]);
+  }
+  rail.append(grid);
+  const acts = h("div", "railacts");
+  const mk = (label, fn, cls, title) => {
+    const b = h("button", "btn " + (cls || ""), label);
+    b.type = "button";
+    if (title) b.title = title;
+    b.addEventListener("click", fn);
+    return b;
+  };
+  acts.append(
+    mk("Reset", () => resetLayout(), "", "Stack every widget in one column"),
+    mk("Randomise", () => randomizeLayout(), "", "Shuffle grid, spans and alignment"),
+    mk("Save preset", () => { const s = $$("#setBody details.sec").find((d) => d.firstChild.textContent === "Presets"); if (s) { s.open = true; s.scrollIntoView({ block: "start", behavior: "smooth" }); } }, "primary", "Jump to presets"),
+    mk("Export", () => exportData(), "", "Download a JSON backup"),
+    mk("Self-test", () => { const r = selfTest(); toast(r.fail ? r.fail + " check(s) failed — see console" : "All " + r.pass + " checks passed"); }, "", "Run the built-in checks")
+  );
+  rail.append(acts);
+  return rail;
+}
 function buildSettings() {
-  const body = $("#setBody"), open = new Set([...body.querySelectorAll("details[open] > summary")].map((s) => s.textContent));
+  const body = $("#setBody");
+  if (!body) return;
+  const prev = [...body.querySelectorAll("details.sec")];
+  const open = new Set(prev.filter((d) => d.open).map((d) => d.firstChild.textContent));
+  const first = prev.length === 0;
+  const scroll = body.scrollTop;
   body.replaceChildren();
   rows.length = 0;
+  wblock = null; pblock = null;
+  body.append(buildRail());
   for (const sec of SCHEMA) {
     const d = h("details", "sec");
-    d.open = open.has(sec.title);
+    d.open = first ? ["Widgets", "Presets"].includes(sec.title) : open.has(sec.title);
     d.append(h("summary", "", sec.title));
     d.addEventListener("toggle", syncLayoutEdit);
-    if (sec.custom) { wblock = h("div", "wblock"); d.append(wblock); renderWidgetsBlock(); }
-    for (const it of sec.items) { const r = control(it); rows.push([it, r]); d.append(r); }
     body.append(d);
+    if (sec.custom) {
+      const box = h("div", "wblock");
+      d.append(box);
+      if (sec.title === "Widgets") { wblock = box; renderWidgetsBlock(); }
+      else renderPresets(box);
+    }
+    for (const it of sec.items) { const r = control(it); rows.push([it, r]); d.append(r); }
   }
   updateVisibility();
+  body.scrollTop = scroll;
   syncLayoutEdit();
 }
-function updateVisibility() { for (const [it, row] of rows) row.hidden = !!it.if && !it.if(S()); }
-$("#fileImage").addEventListener("change", async (e) => {
-  const f = e.target.files[0];
-  e.target.value = "";
-  if (!f) return;
-  const err = $("#setError");
-  if (f.size > 8 * 1024 * 1024) { err.textContent = "That image is over 8 MB."; err.hidden = false; return; }
-  err.hidden = true;
-  const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f); });
-  await setBg(data);
-  await browser.storage.local.set({ [IMG]: data });
-  applyLook();
-});
+function updateVisibility() { for (const pair of rows) pair[1].hidden = !!pair[0].if && !pair[0].if(S()); }
+const fileImage = $("#fileImage");
+if (fileImage) {
+  fileImage.addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    const err = $("#setError");
+    if (f.size > 8 * 1024 * 1024) { if (err) { err.textContent = "That image is over 8 MB."; err.hidden = false; } return; }
+    if (err) err.hidden = true;
+    const data = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.readAsDataURL(f); });
+    await setBg(data);
+    await browser.storage.local.set({ [IMG]: data });
+    applyLook();
+  });
+}
 function exportData() {
   const a = h("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: "application/json" }));
@@ -1793,26 +2444,182 @@ function exportData() {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-$("#fileImport").addEventListener("change", async (e) => {
-  const f = e.target.files[0];
-  e.target.value = "";
-  if (!f) return;
-  try {
-    const parsed = JSON.parse(await f.text());
-    if (!parsed || (!Array.isArray(parsed.items) && !Array.isArray(parsed.widgets))) throw new Error("no items");
-    state = sanitize(parsed);
-    $("#setError").hidden = true;
-    await save();
-    applyAll();
-    buildSettings();
-  } catch {
-    $("#setError").textContent = "That file is not a valid export.";
-    $("#setError").hidden = false;
+
+function widgetIdMap(from, to) {
+  const map = {}, used = new Set();
+  for (const a of from) {
+    const hit = to.find((b) => b.id === a.id);
+    if (hit) { map[a.id] = hit.id; used.add(hit.id); }
   }
-});
+  const pools = {};
+  for (const b of to) if (!used.has(b.id)) (pools[b.type] = pools[b.type] || []).push(b);
+  for (const a of from) {
+    if (map[a.id]) continue;
+    const pool = pools[a.type];
+    if (pool && pool.length) { const b = pool.shift(); map[a.id] = b.id; used.add(b.id); }
+  }
+  return map;
+}
+function planImport(file, mode) {
+  const local = state.presets.map((p) => ({ ...p, place: { ...p.place } }));
+  const kept = remapPresets(local, widgetIdMap(state.widgets, file.widgets));
+  const report = { kept: 0, refreshed: 0, added: 0, skipped: 0, discarded: [], orient: null, presets: null };
+  if (mode === "replace") {
+    report.presets = file.presets.map((p) => ({ ...p, place: { ...p.place } }));
+    report.orient = { ...file.orient };
+    report.added = file.presets.length;
+    report.discarded = local.filter((p) => !file.presets.some((f) => f.id === p.id || normName(f.name) === normName(p.name))).map((p) => p.name);
+    return report;
+  }
+  report.presets = kept;
+  report.orient = { ...state.orient };
+  report.kept = kept.length;
+  if (mode === "keep") { report.skipped = file.presets.length; return report; }
+  const out = kept.map((p) => ({ ...p, place: { ...p.place } }));
+  const idRemap = {};
+  for (const p of file.presets) {
+    let i = out.findIndex((x) => x.id === p.id);
+    if (i < 0) i = out.findIndex((x) => normName(x.name) === normName(p.name));
+    if (i >= 0) { idRemap[p.id] = out[i].id; out[i] = { ...p, id: out[i].id, place: { ...p.place } }; report.refreshed++; report.kept--; }
+    else if (out.length < MAX_PRESETS) { out.push({ ...p, place: { ...p.place } }); idRemap[p.id] = p.id; report.added++; }
+    else report.skipped++;
+  }
+  report.kept = Math.max(0, report.kept);
+  for (const k of ORIENTS) {
+    if (report.orient[k]) continue;
+    const mid = idRemap[file.orient[k]];
+    if (mid && out.some((p) => p.id === mid)) report.orient[k] = mid;
+  }
+  report.presets = out;
+  return report;
+}
+let importDlg = null, importFile = null, importMode = "merge";
+function buildImportDialog() {
+  if (importDlg) return importDlg;
+  const d = h("dialog", "wide");
+  d.id = "importDialog";
+  d.append(h("h2", "", "Import settings"));
+  const body = h("div", "dbody");
+  d.append(body);
+  const row = h("div", "row");
+  const backup = h("button", "btn", "Export a backup first");
+  backup.type = "button";
+  backup.addEventListener("click", exportData);
+  const cancel = h("button", "btn", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => d.close());
+  const go = h("button", "btn primary", "Import");
+  go.type = "button";
+  go.addEventListener("click", async () => {
+    if (!importFile) return;
+    const file = importFile, mode = importMode;
+    d.close();
+    await runImport(file, mode);
+  });
+  row.append(backup, h("span", "grow"), cancel, go);
+  d.append(row);
+  d.addEventListener("close", () => { importFile = null; });
+  document.body.append(d);
+  importDlg = d;
+  d._body = body;
+  d._go = go;
+  return d;
+}
+function renderImportDialog(fileName) {
+  const d = buildImportDialog();
+  const file = importFile;
+  const kids = [];
+  kids.push(h("p", "dfile", fileName + " · layout, links and appearance always come from the file."));
+  const sum = h("div", "isum");
+  const stat = (n, label) => { const c = h("div"); c.append(h("b", "", String(n)), h("span", "", label)); return c; };
+  sum.append(stat(file.widgets.length, "widgets"), stat(countLinks(file.widgets), "links"), stat(file.presets.length, "presets in file"), stat(state.presets.length, "presets you have"));
+  kids.push(sum);
+  const opts = h("div", "iopts");
+  const modes = [
+    ["merge", "Merge presets", "Keep every preset you have, refresh the ones the file also contains (matched by name), and add the rest. Your orientation assignments stay."],
+    ["keep", "Keep my presets only", "Ignore the presets in the file. Your presets and assignments are untouched and re-pointed at the imported widgets."],
+    ["replace", "Replace with the file's presets", "Discard your presets and use only the ones in the file, including its orientation assignments."],
+  ];
+  for (const m of modes) {
+    const l = h("label", "iopt" + (importMode === m[0] ? " on" : ""));
+    const i = h("input");
+    i.type = "radio"; i.name = "importMode"; i.value = m[0]; i.checked = importMode === m[0];
+    i.addEventListener("change", () => { importMode = m[0]; renderImportDialog(fileName); });
+    const txt = h("span");
+    txt.append(h("strong", "", m[1]), h("small", "", m[2]));
+    l.append(i, txt);
+    opts.append(l);
+  }
+  kids.push(opts);
+  const plan = planImport(file, importMode);
+  const nameOf = (id) => { const p = plan.presets.find((x) => x.id === id); return p ? p.name : "not assigned"; };
+  const res = h("div", "ires");
+  const line1 = h("div");
+  line1.append(document.createTextNode("Result: "), h("b", "", plan.presets.length + " preset" + (plan.presets.length === 1 ? "" : "s")));
+  const parts = [];
+  if (plan.kept) parts.push(plan.kept + " kept");
+  if (plan.refreshed) parts.push(plan.refreshed + " refreshed");
+  if (plan.added) parts.push(plan.added + " added");
+  if (plan.skipped) parts.push(plan.skipped + " skipped");
+  if (parts.length) line1.append(document.createTextNode(" (" + parts.join(", ") + ")"));
+  const line2 = h("div");
+  line2.append(document.createTextNode("Landscape → "), h("b", "", nameOf(plan.orient.landscape)), document.createTextNode(" · Portrait → "), h("b", "", nameOf(plan.orient.portrait)));
+  res.append(line1, line2);
+  kids.push(res);
+  if (plan.discarded.length) kids.push(h("div", "iwarn", "Will be discarded: " + plan.discarded.join(", ") + ". Undo is offered afterwards."));
+  if (plan.skipped && importMode === "merge") kids.push(h("div", "iwarn", plan.skipped + " preset(s) from the file do not fit — the limit is " + MAX_PRESETS + "."));
+  d._body.replaceChildren(...kids);
+  d._go.textContent = importMode === "replace" ? "Replace and import" : "Import";
+}
+async function runImport(file, mode) {
+  const before = clone(state);
+  const plan = planImport(file, mode);
+  state = sanitize({ settings: file.settings, widgets: file.widgets, presets: plan.presets, orient: plan.orient });
+  widgetSig = "";
+  presetDirty = false;
+  clearTimeout(saveTimer); saveTimer = 0;
+  await save();
+  applyAll();
+  buildSettings();
+  const bits = [];
+  if (plan.kept) bits.push(plan.kept + " kept");
+  if (plan.refreshed) bits.push(plan.refreshed + " refreshed");
+  if (plan.added) bits.push(plan.added + " added");
+  if (plan.skipped) bits.push(plan.skipped + " skipped");
+  toast("Imported " + state.widgets.length + " widgets · " + state.presets.length + " presets" + (bits.length ? " (" + bits.join(", ") + ")" : ""), () => {
+    state = sanitize(before);
+    widgetSig = "";
+    presetDirty = false;
+    save(); applyAll(); buildSettings();
+    toast("Import undone");
+  });
+}
+const fileImport = $("#fileImport");
+if (fileImport) {
+  fileImport.addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    const err = $("#setError");
+    try {
+      const parsed = JSON.parse(await f.text());
+      if (!parsed || typeof parsed !== "object" || (!Array.isArray(parsed.items) && !Array.isArray(parsed.widgets))) throw new Error("no items");
+      importFile = sanitize(parsed);
+      importMode = "merge";
+      if (err) err.hidden = true;
+      renderImportDialog(f.name);
+      buildImportDialog().showModal();
+    } catch (ex) {
+      if (err) { err.textContent = "That file is not a valid export."; err.hidden = false; }
+      toast("Import failed — that file is not a valid export");
+    }
+  });
+}
 async function resetAll() {
-  if (!confirm("Reset all settings and links?")) return;
+  if (!confirm("Reset all settings, links and presets?")) return;
+  const before = clone(state);
   state = sanitize(null);
+  presetDirty = false;
   await setBg("");
   wCache = {};
   calView.clear();
@@ -1820,54 +2627,202 @@ async function resetAll() {
   await save();
   applyAll();
   buildSettings();
+  toast("Everything reset", () => {
+    state = sanitize(before);
+    widgetSig = "";
+    save(); applyAll(); buildSettings();
+  });
 }
 
-// ---- start ----------------------------------------------------------------------------------------------------
+function diag(msg, detail) {
+  let d = $("#diag");
+  if (!d) { d = h("div"); d.id = "diag"; document.body.append(d); }
+  d.replaceChildren(h("b", "", msg), h("span", "", detail));
+  document.documentElement.dataset.ready = "1";
+}
+function selfTest() {
+  const out = [];
+  const add = (test, pass, info) => out.push({ test, result: pass ? "PASS" : "FAIL", info: info || "" });
+  const L = S().layout;
+  const cs = getComputedStyle(stage);
+
+  add("stylesheet loaded (#stage is grid)", cs.display === "grid", "display: " + cs.display);
+  add("theme tokens resolved", !!cs.getPropertyValue("--ink").trim(), "--ink: " + (cs.getPropertyValue("--ink").trim() || "(empty)"));
+  add("row tracks = " + L.rows, cs.gridTemplateRows.split(" ").filter(Boolean).length === L.rows, cs.gridTemplateRows);
+  add("column tracks = " + L.cols, cs.gridTemplateColumns.split(" ").filter(Boolean).length === L.cols, cs.gridTemplateColumns);
+
+  const shells = state.widgets.map((w) => shellOf(w.id)).filter(Boolean);
+  add("shells exist", shells.length === state.widgets.length, shells.length + "/" + state.widgets.length);
+
+  const live = shells.filter((e) => !e.hidden);
+  const bad = live.filter((e) => { const s = getComputedStyle(e); return s.display !== "flex" || s.flexDirection !== "column"; });
+  add("visible shells are flex columns", bad.length === 0,
+    bad.length ? bad.map((e) => e.id + " → " + getComputedStyle(e).display).join(", ") : "all " + live.length + " visible");
+
+  const hiddenShells = shells.filter((e) => e.hidden);
+  const leaked = hiddenShells.filter((e) => getComputedStyle(e).display !== "none");
+  add("hidden shells are display:none", leaked.length === 0,
+    leaked.length ? leaked.map((e) => e.id).join(", ") : hiddenShells.length + " hidden, none laid out");
+
+  const offHidden = state.widgets.filter((w) => w.on === false).every((w) => { const e = shellOf(w.id); return !e || e.hidden; });
+  add("disabled widgets are hidden", offHidden, state.widgets.filter((w) => w.on === false).length + " off");
+  const offPlaced = state.widgets.filter((w) => w.on === false && spanMap(state.widgets, L).has(w.id));
+  add("disabled widgets occupy no cell", offPlaced.length === 0, offPlaced.length + " leaked");
+
+  const areaRows = cs.gridTemplateAreas.split('"').filter((s) => s.trim()).map((s) => s.trim().split(/\s+/));
+  let mismatch = 0;
+  for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) {
+    const occ = occupant(r, c);
+    const cell = areaRows[r] && areaRows[r][c];
+    const expect = occ ? "a" + state.widgets.indexOf(occ) : ".";
+    if (cell !== expect) mismatch++;
+  }
+  add("position picker matches grid", mismatch === 0, mismatch + " mismatched cells");
+
+  const snap = snapshot("Self-test", "selftest");
+  const before = clone(state);
+  const rowsBefore = L.rows;
+  applyPreset(snap);
+  const geoSame = state.widgets.every((w) => {
+    const q = snap.place[w.id];
+    if (!q) return w.on === false;
+    return w.on === q.on && String(w.pos) === String(q.pos) && String(w.size) === String(q.size);
+  });
+  add("preset round-trip keeps every span and position", geoSame, geoSame ? "exact" : "drift detected");
+  add("preset load does not grow the grid", S().layout.rows === rowsBefore, rowsBefore + " → " + S().layout.rows);
+  const showSame = SHOW_KEYS.every((k) => get(S(), k) === get(before.settings, k));
+  add("preset restores Show switches", showSame, SHOW_KEYS.filter((k) => get(S(), k) !== get(before.settings, k)).join(", ") || "all match");
+  state = sanitize(before);
+  widgetSig = "";
+  applyAll();
+  buildSettings();
+
+  const partial = clone(snap);
+  const victim = state.widgets[0];
+  delete partial.place[victim.id];
+  applyPreset(partial);
+  add("widget absent from preset stays off", widgetById(victim.id).on === false, widgetLabel(victim));
+  state = sanitize(before);
+  widgetSig = "";
+  applyAll();
+  buildSettings();
+
+  const rt = sanitize(clone(state));
+  add("presets survive sanitize", rt.presets.length === state.presets.length, rt.presets.length + " presets");
+  add("orient survives sanitize", ORIENTS.every((k) => rt.orient[k] === state.orient[k]), JSON.stringify(rt.orient));
+
+  const probe = state.widgets.find((w) => w.on !== false && shellOf(w.id) && !shellOf(w.id).hidden);
+  if (probe) {
+    const e = shellOf(probe.id), savedAlign = { ...probe.align };
+    const seen = new Set();
+    for (const v of A) for (const hh of A) {
+      probe.align.v = v; probe.align.h = hh; applyLayout();
+      const s = getComputedStyle(e);
+      seen.add(s.justifyContent + "|" + s.alignItems);
+    }
+    Object.assign(probe.align, savedAlign); applyLayout();
+    add("9 align-box cells → 9 positions", seen.size === 9, seen.size + " distinct");
+  }
+
+  fitRows();
+  const overflow = live.filter((e) => e.scrollWidth > e.clientWidth + 1);
+  add("no horizontal overflow", overflow.length === 0, overflow.map((e) => e.id).join(", ") || "clean");
+
+  const de = document.documentElement;
+  const z = zoomMath(de.clientWidth, de.clientHeight, panel ? panel.offsetWidth : 392, 0, 0);
+  const left = z.zx, right = z.zx + de.clientWidth * z.s;
+  add("preview fits beside panel", left >= 27.5 && right <= de.clientWidth - (panel ? panel.offsetWidth : 392) - 27.5,
+    "x " + left.toFixed(1) + "→" + right.toFixed(1));
+
+  const fail = out.filter((r) => r.result === "FAIL").length;
+  console.table(out);
+  console.log(fail ? fail + " FAILED" : "All " + out.length + " checks passed");
+  return { pass: out.length - fail, fail, results: out };
+}
+async function presetStorageTest() {
+  const ok = await persistPresets();
+  const back = await browser.storage.local.get(KEY);
+  const stored = back && back[KEY];
+  console.table([{ test: "presets + orient written to storage", result: ok ? "PASS" : "FAIL", info: JSON.stringify(stored && stored.orient) }]);
+  console.log("presets:", (stored && stored.presets || []).map((p) => p.name + " (" + Object.keys(p.place).filter((k) => p.place[k].on).length + " on)"));
+  return ok;
+}
+window.__newtabTest = selfTest;
+window.__newtabPresetTest = presetStorageTest;
+
 function applyAll() {
   applyLook();
   renderWidgets();
   tick();
   loadAllWeather();
 }
-document.addEventListener("pointerdown", (e) => { // click outside the panel closes it (Bonjourr does the same)
-  if (panel.classList.contains("open") && !panel.contains(e.target) && !$("#toolbar").contains(e.target) && !e.target.closest(".overlay, #toast, #ctx") && !editor.open) closeSettings();
+document.addEventListener("pointerdown", (e) => {
+  if (!panel || !panel.classList.contains("open")) return;
+  if (importDlg && importDlg.open) return;
+  if (editor && editor.open) return;
+  const toolbar = $("#toolbar");
+  if (panel.contains(e.target)) return;
+  if (toolbar && toolbar.contains(e.target)) return;
+  if (e.target.closest(".overlay, #toast, #ctx, #diag")) return;
+  closeSettings();
 });
-// Blur fix: returning from a followed link (often via bfcache) re-applies theme, clock and weather,
-// flushing any stale raster/styles the browser kept for the page.
 function wake() { syncTheme(); tick(); loadAllWeather(); scheduleFit(); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
-addEventListener("pageshow", (e) => { if (e.persisted) { renderWidgets(); } wake(); });
+addEventListener("pageshow", (e) => { if (e.persisted) renderWidgets(); wake(); });
 addEventListener("focus", wake);
 addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || editor.open) return;
-  if (!ctx.hidden) hideCtx();
-  else if (!popup.hidden) closePopup();
-  else if (panel.classList.contains("open")) closeSettings();
+  if (e.key !== "Escape") return;
+  if ((editor && editor.open) || (importDlg && importDlg.open)) return;
+  if (widgetDrag) endWidgetDrag();
+  else if (ctx && !ctx.hidden) hideCtx();
+  else if (popup && !popup.hidden) closePopup();
+  else if (panel && panel.classList.contains("open")) closeSettings();
   else if (editing) setEditing(false);
 });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !changes[KEY]) return;
-  if (JSON.stringify(changes[KEY].newValue) === lastJson) return; // our own write
-  state = sanitize(changes[KEY].newValue); // edited in another tab
+  if (JSON.stringify(changes[KEY].newValue) === lastJson) return;
+  state = sanitize(changes[KEY].newValue);
   widgetSig = "";
+  presetDirty = false;
   applyAll();
   buildSettings();
 });
 (async () => {
-  const stored = await browser.storage.local.get([KEY, IMG, WKEY]);
-  state = sanitize(stored[KEY]);
-  await setBg(typeof stored[IMG] === "string" ? stored[IMG] : "");
-  const c = stored[WKEY];
-  wCache = c && typeof c === "object" ? (c.key && c.now ? { [c.key]: c } : c) : {}; // accept the old single-entry cache
-  pruneCache();
-  if (!stored[KEY]) await save(); else lastJson = JSON.stringify(state);
-  applyAll();
-  buildSettings();
-  // wait (briefly) for the wallpaper so it never pops in after the widgets
-  const L = S().look, src = L.bg === "image" ? bgUrl : L.bg === "link" ? L.bgLink : "";
-  if (src) {
-    try { const im = new Image(); im.src = src; await Promise.race([im.decode(), new Promise((r) => setTimeout(r, 800))]); }
-    catch { /* broken link: show the page anyway */ }
+  try {
+    const stored = await browser.storage.local.get([KEY, IMG, WKEY]);
+    state = sanitize(stored[KEY]);
+    await setBg(typeof stored[IMG] === "string" ? stored[IMG] : "");
+    const c = stored[WKEY];
+    wCache = c && typeof c === "object" ? (c.key && c.now ? { [c.key]: c } : c) : {};
+    pruneCache();
+    const before = JSON.stringify(state);
+    autoPreset();
+    if (!stored[KEY] || JSON.stringify(state) !== before) await save(); else lastJson = before;
+    applyAll();
+    buildSettings();
+    const L = S().look, src = L.bg === "image" ? bgUrl : L.bg === "link" ? L.bgLink : "";
+    if (src) {
+      try {
+        const im = new Image();
+        im.src = src;
+        await Promise.race([im.decode(), new Promise((r) => setTimeout(r, 800))]);
+      } catch (err) { /* broken link */ }
+    }
+    requestAnimationFrame(() => {
+      document.documentElement.dataset.ready = "1";
+      fitRows();
+      const cs = getComputedStyle(stage);
+      if (cs.display !== "grid") {
+        diag("newtab.css did not load correctly.", "#stage computes to display:" + cs.display + " instead of grid. Replace newtab.css with the clean file and reload.");
+      } else {
+        const r = selfTest();
+        if (r.fail) diag(r.fail + " self-test check(s) failed.", "Open the console for the table, or run __newtabTest() again.");
+        else { const d = $("#diag"); if (d) d.remove(); }
+      }
+    });
+  } catch (err) {
+    console.error("[newtab-links] startup failed:", err);
+    diag("newtab.js failed during startup.", String((err && err.message) || err));
   }
-  requestAnimationFrame(() => { document.documentElement.dataset.ready = "1"; });
 })();
