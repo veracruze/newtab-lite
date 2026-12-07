@@ -110,6 +110,9 @@ wholesale; no manifest or permission changes are required.
   dialog bodies and preset contents lists.
 - Version bumped to **0.6.0** because `layout.width` and `layout.rowHeight`
   changed meaning.
+- **Self-test** runs on demand only (rail button or `newtab.html#selftest`)
+  instead of on every new tab, and no longer clears the "unsaved edits" flag.
+- Console prefixes and the export filename use `newtab-lite`.
 
 ---
 
@@ -187,9 +190,14 @@ Run in the extension console (`about:debugging#/runtime/this-firefox` → Inspec
 ```js
 __newtabTest()        // layout, alignment, placement, preset fidelity
 __newtabPresetTest()  // preset + orientation persistence read-back
+```
 
+The self-test no longer runs on every new tab; run it from **Self-test** in the
+rail, or open `newtab.html#selftest`.
 
-## Version 0.5.5
+---
+
+## [0.5.5]
 
 New
 - Newtab Lite now also opens when you start Firefox, not only on new tabs.
