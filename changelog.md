@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.0] — 2026-12-08
+## [0.6.0 - 0.6.1] — 2026-12-08
 
 Layout engine rebuilt around a fixed-size stage, presets added, and the placement
 and alignment models corrected. Both `newtab.css` and `newtab.js` were replaced
