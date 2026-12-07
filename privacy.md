@@ -1,6 +1,6 @@
 # Privacy Policy for Newtab Lite
 
-_Last updated: 2 December 2026 (version 0.5.3)_
+_Last updated: 8 December 2026 (version 0.6.0)_
 
 **Newtab Lite** does not run analytics, tracking, or advertising, has no accounts, and does not operate any developer-owned backend servers. Nothing is ever sent to the developer, and no data is sold or shared for advertising.
 
