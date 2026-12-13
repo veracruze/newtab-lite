@@ -8,8 +8,12 @@
 html[data-theme="light"] {
   color-scheme: light;
   --ink: #12131a;
-  --glow: #fff;
-  --text-shadow: 0 1px 3px #fff;
+  /* clock, greeting: wide soft halo */
+  --text-shadow: 0 0 2px rgb(255 255 255 / .5), 0 0 24px rgb(255 255 255 / .85);
+  /* region, date, link titles: tight stacked halo */
+  --shadow-tiny: 0 0 1px #fff, 0 0 2px #fff, 0 0 5px rgb(255 255 255 / .9);
+  /* calendar: tight halo with a slightly wider outer layer */
+  --shadow-cal: 0 0 1px #fff, 0 0 3px #fff, 0 0 8px rgb(255 255 255 / .8);
   --pop-bg: #f5f6fa;
   --pop-hover: #e5e8f2;
   --rail-bg: #eceefa;
@@ -21,8 +25,9 @@ html[data-theme="light"] {
 html[data-theme="dark"] {
   color-scheme: dark;
   --ink: #e2e3ea;
-  --glow: rgb(0 0 0 / .42);
-  --text-shadow: 0 1px 2px var(--glow);
+  --text-shadow: 0 0 2px rgb(0 0 0 / .4), 0 0 24px rgb(0 0 0 / .65);
+  --shadow-tiny: 0 0 1px #000, 0 0 2px rgb(0 0 0 / .9), 0 0 5px rgb(0 0 0 / .75);
+  --shadow-cal: 0 0 1px #000, 0 0 3px rgb(0 0 0 / .85), 0 0 8px rgb(0 0 0 / .6);
   --pop-bg: #16171d;
   --pop-hover: #262833;
   --rail-bg: #1c1e27;
@@ -83,8 +88,8 @@ body { display: grid; grid-template: 100% / 100%; place-items: center; overflow:
 .cp { display: inline-block; min-width: 2.1em; margin-inline-start: .4em; font-size: .28em; font-weight: 300; letter-spacing: .05em; }
 .cp:empty { display: none; }
 .w-temp, .w-day, .cal-title { font-variant-numeric: tabular-nums; }
-.region { margin-bottom: .2em; font-size: .85em; font-weight: 300; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-dim); }
-.date { margin-top: .35em; font-size: 1.15em; font-weight: 300; color: var(--ink-dim); }
+.region { margin-bottom: .2em; font-size: .85em; font-weight: 400; letter-spacing: .12em; text-transform: uppercase; color: var(--ink); text-shadow: var(--shadow-tiny); }
+.date { margin-top: .35em; font-size: 1.15em; font-weight: 400; color: var(--ink); text-shadow: var(--shadow-tiny); }
 .clocks.multi .date { font-size: 1em; }
 .greet { margin: 0; font-size: calc(1.9em * var(--greet-k, 1)); font-weight: 300; letter-spacing: -.01em; }
 .wgreet { margin: 0 0 .3em; font-size: calc(1.2em * var(--greet-k, 1)); }
@@ -101,7 +106,7 @@ html[data-theme="light"] .w-now svg, html[data-theme="light"] .w-day svg { filte
 .w-msg { color: var(--ink-dim); font-weight: 300; }
 .w-msg button { font: inherit; color: inherit; text-decoration: underline; background: none; border: 0; cursor: pointer; padding: 0; }
 
-.cal { width: 16.5em; max-width: 100%; font-size: calc(1em * var(--cal-k, 1)); }
+.cal { width: 16.5em; max-width: 100%; font-size: calc(1em * var(--cal-k, 1)); text-shadow: var(--shadow-cal); }
 .cal-head { display: flex; align-items: center; gap: .35em; margin-bottom: .45em; }
 .cal-title { appearance: none; flex: 1; min-width: 0; margin: 0; padding: .2em .3em; font: inherit; font-size: 1.05em; font-weight: 400; letter-spacing: .02em; text-align: center; color: inherit; background: none; border: 0; border-radius: 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-title:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
@@ -111,12 +116,12 @@ html[data-theme="light"] .w-now svg, html[data-theme="light"] .w-day svg { filte
 .cal-nav:focus-visible, .cal-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; align-items: center; }
 .cal-grid.wn { grid-template-columns: 2.2em repeat(7, 1fr); }
-.cal-dow { padding: .25em 0 .4em; font-size: .62em; font-weight: 400; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-dim); text-align: center; overflow: hidden; }
-.cal-d { display: grid; place-items: center; aspect-ratio: 1; font-size: .82em; font-weight: 300; font-variant-numeric: tabular-nums; border-radius: 50%; }
+.cal-dow { padding: .25em 0 .4em; font-size: .62em; font-weight: 400; letter-spacing: .07em; text-transform: uppercase; color: var(--ink); text-align: center; overflow: hidden; }
+.cal-d { display: grid; place-items: center; aspect-ratio: 1; font-size: .82em; font-weight: 400; font-variant-numeric: tabular-nums; border-radius: 50%; }
 .cal-d.out { opacity: .3; }
-.cal-d.wknd { color: var(--ink-dim); }
+.cal-d.wknd { color: var(--ink); }
 .cal-d.today { background: var(--accent); color: var(--accent-fg); font-weight: 500; opacity: 1; text-shadow: none; box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 45%, transparent); }
-.cal-wn { display: grid; place-items: center; font-size: .6em; color: var(--ink-dim); opacity: .75; font-variant-numeric: tabular-nums; }
+.cal-wn { display: grid; place-items: center; font-size: .6em; color: var(--ink); font-variant-numeric: tabular-nums; }
 
 .grid { display: flex; flex-flow: row wrap; justify-content: var(--jc, center); align-items: flex-start; gap: 1em 0; margin: 0; padding: 4px 0 8px; list-style: none; }
 .outer { position: relative; flex: 0 0 calc(var(--tile) * 1.457); width: calc(var(--tile) * 1.457); display: flex; flex-direction: column; align-items: center; }
@@ -137,7 +142,8 @@ body.editing .rm { display: grid; }
 .mini .icon { width: 100%; height: 100%; border-radius: calc(var(--r-outer) * .45); }
 .mini .icon img { border-radius: inherit; }
 .mini .icon.letter { font-size: .62em; font-weight: 600; background: color-mix(in srgb, var(--ink) 14%, transparent); color: var(--ink); }
-.label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; box-sizing: border-box; width: 100%; margin-top: .4em; padding: 0 2px .25em; margin-bottom: -.25em; font-size: .85em; font-weight: 300; line-height: 1.2; letter-spacing: -.01em; text-align: center; overflow-wrap: anywhere; color: var(--ink-dim); }
+/* Padding gives the tight halo room, since overflow:hidden (line clamp) would clip it at the box edge */
+.label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; box-sizing: border-box; width: 100%; margin-top: calc(.4em - 4px); padding: 4px 6px calc(.25em + 2px); margin-bottom: calc(-.25em - 2px); font-size: .85em; font-weight: 400; line-height: 1.2; letter-spacing: -.01em; text-align: center; overflow-wrap: anywhere; color: var(--ink); text-shadow: var(--shadow-tiny); }
 #stage[data-labels="off"] .label { display: none; }
 body.editing .outer { cursor: grab; }
 body.editing .tile { outline: 2px dashed var(--accent); outline-offset: 2px; }
@@ -162,7 +168,7 @@ body.editing .tile { outline: 2px dashed var(--accent); outline-offset: 2px; }
 #diag { position: fixed; left: 0; right: 0; top: 0; z-index: 999; padding: 12px 16px; font: 13px/1.5 ui-monospace, Consolas, monospace; color: #fff; background: #b3261e; box-shadow: 0 4px 18px rgb(0 0 0 / .4); text-shadow: none; }
 #diag b { display: block; font-size: 14px; margin-bottom: 4px; }
 
-#toolbar { position: fixed; right: 2.5vw; bottom: 2.5vh; z-index: 5; display: flex; gap: 6px; padding: 24px; margin: -24px; opacity: 0; transition: opacity 150ms ease 220ms; text-shadow: none; }
+#toolbar { position: fixed; right: 2.5vw; bottom: 2.5vh; z-index: 5; display: flex; gap: 6px; padding: 24px; margin: -24px; opacity: .25; transition: opacity 150ms ease 220ms; text-shadow: none; }
 #toolbar:hover, #toolbar:focus-within, body.editing #toolbar { opacity: 1; transition-delay: 0ms; }
 .btn { appearance: none; margin: 0; padding: 6px 12px; font: inherit; font-size: 13px; color: var(--ink); background: color-mix(in srgb, var(--pop-bg) 80%, transparent); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; transition: background-color 120ms, border-color 120ms, color 120ms; }
 .btn:hover { background: var(--pop-hover); }
@@ -337,3 +343,9 @@ dialog label { display: grid; gap: 6px; margin-bottom: 12px; font-size: 13px; fo
 }
 html:not([data-ready]) body > * { visibility: hidden; }
 html:not([data-ready]) body > #diag { visibility: visible; }
+
+/* --- UX patch: settings search --- */
+.searchbar { padding: 8px 16px; border-bottom: 1px solid var(--line); }
+#setSearch { box-sizing: border-box; width: 100%; padding: 8px 10px; font: inherit; font-size: 14px; color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); border: 1px solid var(--line); border-radius: 9px; }
+#setSearch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+[data-miss] { display: none !important; }
