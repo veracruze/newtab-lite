@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS = () => ({
   greeting: { show: true, name: "", custom: false, texts: { morning: "", afternoon: "", evening: "", night: "" }, locale: "en-US", localeCustom: "en-US" },
   weather: { show: true, mode: "city", city: "", unit: "metric", forecast: true, feels: true, symbol: false, locale: "en-US", localeCustom: "en-US" },
   links: { show: true, labels: true, newTab: false, icons: "auto", radius: 1.1 },
-  look: { theme: "auto", bg: "none", bgLink: "", color: "#1c1c1f", dim: 30, blur: 0, accent: "", font: "sans", scale: 100, greetingSize: 100, weatherSize: 100, calendarSize: 100, linksSize: 100, css: "" },
+  look: { theme: "auto", splitTheme: false, bg: "none", bgLink: "", color: "#1c1c1f", dim: 30, blur: 0, accent: "", font: "sans", scale: 100, greetingSize: 100, weatherSize: 100, calendarSize: 100, linksSize: 100, css: "" },
 });
 
 const DEFAULT_ITEMS = () => [
@@ -157,17 +157,23 @@ const localeOf = (domain) => {
   return d.locale === "custom" ? (d.localeCustom || "en-US") : d.locale;
 };
 
-const RAIL = [
-  { k: "layout.cols", t: "seg", l: "Columns", o: [[1, "1"], [2, "2"], [3, "3"]] },
-  { k: "layout.rows", t: "range", l: "Rows", min: 1, max: MAX_ROWS, unit: "" },
-  { k: "layout.width", t: "range", l: "Width", min: 30, max: 100, unit: "%" },
-  { k: "layout.rowHeight", t: "range", l: "Height", min: 30, max: 100, unit: "%" },
-  { k: "layout.gap", t: "range", l: "Spacing", min: 0, max: 200, unit: "%" },
-  { k: "look.scale", t: "range", l: "UI size", min: 70, max: 150, unit: "%" },
-  { k: "clock.size", t: "range", l: "Clock", min: 50, max: 500, unit: "%" },
-  { k: "links.radius", t: "range", l: "Corners", min: 0, max: 2, step: 0.1, unit: "em" },
-];
+const RAIL = [];
 const SCHEMA = [
+  { title: "Layout", custom: true, items: [
+    { k: "layout.cols", t: "seg", l: "Columns", o: [[1, "1"], [2, "2"], [3, "3"]] },
+    { k: "layout.rows", t: "range", l: "Rows", min: 1, max: MAX_ROWS, unit: "" },
+  ] },
+  { title: "Sizing", items: [
+    { k: "layout.width", t: "range", l: "Page width", min: 30, max: 100, unit: "%" },
+    { k: "layout.rowHeight", t: "range", l: "Grid height", min: 30, max: 100, unit: "%" },
+    { k: "layout.gap", t: "range", l: "Spacing", min: 0, max: 200, unit: "%" },
+    { k: "look.scale", t: "range", l: "UI size", min: 70, max: 150, unit: "%" },
+    { k: "clock.size", t: "range", l: "Clock size", min: 50, max: 500, unit: "%" },
+    { k: "look.greetingSize", t: "range", l: "Greeting size", min: 50, max: 200, unit: "%" },
+    { k: "look.weatherSize", t: "range", l: "Weather size", min: 50, max: 200, unit: "%" },
+    { k: "look.calendarSize", t: "range", l: "Calendar size", min: 50, max: 150, unit: "%" },
+    { k: "look.linksSize", t: "range", l: "Links size", min: 50, max: 200, unit: "%" },
+  ] },
   { title: "Appearance", items: [
     { k: "look.theme", t: "select", l: "Theme", o: [["auto", "Follow the browser"], ["light", "Light"], ["dark", "Dark"]] },
     { k: "look.bg", t: "select", l: "Background", o: [["none", "Transparent (browser theme)"], ["color", "Colour"], ["image", "Image (not exported)"], ["link", "Image link (exported)"]] },
@@ -178,14 +184,11 @@ const SCHEMA = [
     { k: "look.blur", t: "range", l: "Image blur", min: 0, max: 40, unit: "px", if: (s) => s.look.bg === "image" || s.look.bg === "link" },
     { k: "look.accent", t: "color", l: "Accent colour (empty = system accent)", reset: true },
     { k: "look.font", t: "select", l: "Font", o: [["sans", "Sans-serif"], ["rounded", "Rounded"], ["serif", "Serif"], ["mono", "Monospace"]] },
-    { k: "look.greetingSize", t: "range", l: "Greeting size", min: 50, max: 200, unit: "%" },
-    { k: "look.weatherSize", t: "range", l: "Weather size", min: 50, max: 200, unit: "%" },
-    { k: "look.calendarSize", t: "range", l: "Calendar size", min: 50, max: 150, unit: "%" },
-    { k: "look.linksSize", t: "range", l: "Links size", min: 50, max: 200, unit: "%" },
+    { k: "links.radius", t: "range", l: "Tile corner radius", min: 0, max: 2, step: 0.1, unit: "em" },
     { k: "look.css", t: "textarea", l: "Custom CSS", ph: ".clock { font-weight: 700; }" },
+    { k: "look.splitTheme", t: "toggle", l: "Separate layout and sizing for light and dark" },
+    { t: "note", l: "When on, the grid, widget positions, spans, alignment and every Sizing slider are stored separately for light and dark, and the page swaps them whenever the theme changes (including Follow the browser). Turning it on copies the current setup into both; turning it off keeps the current one. Presets apply to whichever theme is active." },
   ] },
-  { title: "Widgets", custom: true, items: [] },
-  { title: "Presets", custom: true, items: [] },
   { title: "Clock & date", items: [
     { k: "clock.show", t: "toggle", l: "Show clocks" },
     { k: "clock.locale", t: "select", l: "Language (time & date)", o: LOCALE_OPTS, if: (s) => s.clock.show || s.date.show },
@@ -236,6 +239,7 @@ const SCHEMA = [
     { k: "links.newTab", t: "toggle", l: "Open links in a new tab" },
     { k: "links.icons", t: "select", l: "Icon source", o: [["auto", "Bonjourr icon service (best coverage)"], ["ddg", "DuckDuckGo"], ["direct", "Website only (private)"]] },
   ] },
+  { title: "Presets", custom: true, items: [] },
   { title: "Data", items: [
     { t: "button", l: "Export settings, links and presets", run: () => exportData() },
     { t: "button", l: "Import…", run: () => $("#fileImport").click() },
@@ -413,12 +417,20 @@ function remapPresets(presets, map) {
     return { ...p, place };
   });
 }
+function sanitizeProfile(p, map) {
+  if (!p || typeof p !== "object") return null;
+  const q = sanitizePresets([{ ...p, id: "profile", name: "profile" }])[0];
+  if (!q) return null;
+  const place = {};
+  for (const id of Object.keys(q.place)) place[(map && map[id]) || id] = q.place[id];
+  return { layout: q.layout, sizes: q.sizes, place };
+}
 function sanitize(raw, opts) {
   const grow = !(opts && opts.grow === false);
   if (!raw || typeof raw !== "object") {
     const settings = DEFAULT_SETTINGS(), widgets = DEFAULT_WIDGETS();
     packWidgets(widgets, settings.layout, grow);
-    return { settings, widgets, presets: [], orient: { landscape: "", portrait: "", active: "" } };
+    return { settings, widgets, presets: [], orient: { landscape: "", portrait: "", active: "" }, themes: { light: null, dark: null, active: "" } };
   }
   const base = DEFAULT_SETTINGS();
   const s = pick(base, raw.settings);
@@ -436,7 +448,14 @@ function sanitize(raw, opts) {
   const widgets = sanitizeWidgets(raw, s.layout, idMap, grow);
   const presets = remapPresets(sanitizePresets(raw.presets), idMap);
   const ids = new Set(presets.map((p) => p.id));
-  return { settings: s, widgets, presets, orient: sanitizeOrient(raw.orient, ids) };
+  const rt = raw.themes && typeof raw.themes === "object" ? raw.themes : {};
+  const themes = {
+    light: sanitizeProfile(rt.light, idMap),
+    dark: sanitizeProfile(rt.dark, idMap),
+    active: rt.active === "light" || rt.active === "dark" ? rt.active : "",
+  };
+  if (!s.look.splitTheme) { themes.light = null; themes.dark = null; themes.active = ""; }
+  return { settings: s, widgets, presets, orient: sanitizeOrient(raw.orient, ids), themes };
 }
 const parseEntries = (text) => sanitizeEntries(
   String(text).split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
@@ -464,6 +483,7 @@ let lastJson = "";
 let wCache = {};
 const S = () => state.settings;
 const save = async () => {
+  syncProfiles();
   lastJson = JSON.stringify(state);
   await browser.storage.local.set({ [KEY]: JSON.parse(lastJson) });
 };
@@ -805,6 +825,42 @@ function applyPreset(p) {
   state = sanitize({ ...state, orient }, { grow: false });
   presetDirty = false;
   return missing;
+}
+function resolvedTheme() {
+  const t = S().look.theme;
+  return t === "light" || t === "dark" ? t : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+}
+function snapshotProfile() {
+  const p = snapshot("profile", "profile");
+  return { layout: p.layout, sizes: p.sizes, place: p.place };
+}
+function applyProfile(p) {
+  const s = S();
+  s.layout = { ...p.layout };
+  for (const k of Object.keys(p.sizes)) set(s, k, p.sizes[k]);
+  for (const w of state.widgets) {
+    const q = p.place[w.id];
+    if (!q) continue;
+    const geo = clampPlace(q, p.layout);
+    w.pos = geo.pos;
+    w.size = geo.size;
+    w.align = { ...q.align };
+  }
+  packWidgets(state.widgets, s.layout, false);
+}
+function syncProfiles() {
+  const T = state.themes;
+  if (T && T.active && S().look.splitTheme) T[T.active] = snapshotProfile();
+}
+function enterTheme(next) {
+  const T = state.themes;
+  if (!S().look.splitTheme) { if (T.active) T.active = ""; return false; }
+  if (T.active === next) return false;
+  if (T.active) T[T.active] = snapshotProfile();
+  T.active = next;
+  if (T[next]) { applyProfile(T[next]); presetDirty = false; return true; }
+  T[next] = snapshotProfile();
+  return false;
 }
 function writeBack() {
   if (!presetDirty) return false;
@@ -1187,7 +1243,7 @@ function addWidget(type) {
   const L = S().layout;
   let p = freeCell();
   if (!p && L.rows < MAX_ROWS) { L.rows++; p = freeCell(); }
-  if (!p) return toast("No room left — add a row or a column in the control rail first.");
+  if (!p) return toast("No room left — add a row or a column in the Layout menu first.");
   const w = { id: uid(), type, on: true, pos: p, size: [1, 1], greet: false, align: { h: "center", v: "center", t: "center" }, opts: defaultOpts(type) };
   if (type === "links") w.items = [];
   state.widgets.push(w);
@@ -1320,7 +1376,7 @@ function selectWidget(id, reveal) {
   renderOverlays();
   renderWidgetsBlock();
   if (!reveal) return;
-  const sec = $$("#setBody details.sec").find((d) => d.firstChild.textContent === "Widgets");
+  const sec = $$("#setBody details.sec").find((d) => d.firstChild.textContent === "Layout");
   if (sec) sec.open = true;
   const open = wblock && $(".wcard.open", wblock);
   if (open) open.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -1823,7 +1879,7 @@ function weatherMessage(w, text, action) {
   const main = shell && $(".w-main", shell);
   if (!main) return;
   const p = h("p", "w-msg", text + (action ? " " : ""));
-  if (action) { const b = h("button", "", action); b.type = "button"; b.addEventListener("click", openSettings); p.append(b); }
+  if (action) { const b = h("button", "", action); b.type = "button"; b.addEventListener("click", () => openSection("Weather")); p.append(b); }
   main.replaceChildren(p);
   scheduleFit();
 }
@@ -2087,7 +2143,7 @@ if (editor) {
     const title = $("#edName").value.trim();
     const fail = (msg) => { $("#edError").textContent = msg; $("#edError").hidden = false; };
     const w = editWidget || ensureLinksWidget();
-    if (!w) return fail("No room on the grid — add a row in the control rail first.");
+    if (!w) return fail("No room on the grid — add a row in the Layout menu first.");
     let rec;
     if (editType === "link") {
       const url = normUrl($("#edUrl").value);
@@ -2228,7 +2284,8 @@ function applyLook() {
 const syncTheme = () => {
   if (S().look.theme !== "auto") return;
   const want = darkMQ().matches ? "dark" : "light";
-  if (document.documentElement.dataset.theme !== want) applyLook();
+  if (enterTheme(want)) { applyAll(); buildSettings(); saveSoon(); }
+  else if (document.documentElement.dataset.theme !== want) applyLook();
 };
 darkQuery.addEventListener("change", syncTheme);
 addEventListener("pageshow", () => { syncTheme(); setTimeout(syncTheme, 300); });
@@ -2237,6 +2294,37 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) sync
 const panel = $("#settings"), rows = [];
 const openSettings = () => { if (!panel) return; panel.inert = false; panel.classList.add("open"); syncLayoutEdit(); };
 const closeSettings = () => { if (!panel) return; panel.classList.remove("open"); panel.inert = true; syncLayoutEdit(); };
+function openSection(title) {
+  openSettings();
+  const d = $$("#setBody details.sec").find((x) => x.firstChild.textContent === title);
+  if (!d) return;
+  d.open = true;
+  const rail = $(".rail");
+  d.style.scrollMarginTop = (rail ? rail.offsetHeight + 8 : 0) + "px";
+  requestAnimationFrame(() => d.scrollIntoView({ block: "start", behavior: "smooth" }));
+}
+function filterSettings(q) {
+  q = q.trim().toLowerCase();
+  $$("#setBody details.sec").forEach((d) => {
+    const titleHit = !q || d.firstChild.textContent.toLowerCase().includes(q);
+    let hits = 0;
+    for (const k of d.children) {
+      if (k.tagName === "SUMMARY") continue;
+      const hit = !k.hidden && (titleHit || k.textContent.toLowerCase().includes(q));
+      k.toggleAttribute("data-miss", !hit);
+      if (hit) hits++;
+    }
+    d.toggleAttribute("data-miss", !!q && !hits);
+    if (q) d.open = hits > 0;
+  });
+}
+const setSearch = $("#setSearch");
+if (setSearch) {
+  setSearch.addEventListener("input", () => filterSettings(setSearch.value));
+  setSearch.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && setSearch.value) { e.stopPropagation(); setSearch.value = ""; filterSettings(""); }
+  });
+}
 const btnSettings = $("#btnSettings");
 if (btnSettings) btnSettings.addEventListener("click", openSettings);
 const btnClose = $("#btnSettingsClose");
@@ -2244,6 +2332,15 @@ if (btnClose) btnClose.addEventListener("click", closeSettings);
 
 function changed(path) {
   const head = path.split(".")[0];
+  if (path === "look.splitTheme") {
+    const T = state.themes;
+    if (S().look.splitTheme) { T.light = snapshotProfile(); T.dark = snapshotProfile(); T.active = resolvedTheme(); }
+    else { T.light = null; T.dark = null; T.active = ""; }
+  } else if (path === "look.theme" && enterTheme(resolvedTheme())) {
+    setTimeout(() => { applyAll(); buildSettings(); }, 0);
+    saveSoon();
+    return;
+  }
   if (head === "layout") {
     if (path === "layout.cols") for (const w of state.widgets) if (Array.isArray(w.pos)) w.pos[1] = Math.min(w.pos[1], S().layout.cols - 1);
     packWidgets(state.widgets, S().layout, true);
@@ -2306,6 +2403,12 @@ function control(it) {
     l.classList.add("range"); i.type = "range"; i.min = it.min; i.max = it.max; i.value = cur;
     if (it.step) i.step = String(it.step);
     i.addEventListener("input", () => { out.textContent = i.value + it.unit; commit(it, Number(i.value)); });
+    l.title = "Double-click to reset";
+    l.addEventListener("dblclick", () => {
+      const d = get(DEFAULT_SETTINGS(), it.k);
+      i.value = d; out.textContent = d + it.unit;
+      commit(it, d);
+    });
     l.firstChild.after(out); l.append(i); row.append(l);
     row._sync = () => { const v = get(S(), it.k); i.value = v; out.textContent = v + it.unit; };
   } else if (it.t === "color") {
@@ -2345,6 +2448,8 @@ function control(it) {
   } else if (it.t === "pair") {
     row.classList.add("pair");
     row.append(control(it.a), control(it.b));
+  } else if (it.t === "note") {
+    row.append(h("p", "note", it.l));
   } else if (it.t === "button") {
     const b = h("button", "btn", it.l);
     b.type = "button";
@@ -2353,25 +2458,17 @@ function control(it) {
   }
   return row;
 }
-let railRows = [];
-function syncRail() { for (const r of railRows) if (r._sync) r._sync(); }
+function syncRail() {
+  for (const pair of rows) if (pair[1]._sync) pair[1]._sync();
+  const sp = $(".railhead span");
+  if (sp) { const L = S().layout; sp.textContent = L.cols + "\u00d7" + L.rows + " grid"; }
+}
 function buildRail() {
   const rail = h("div", "rail");
   const head = h("div", "railhead");
   const L = S().layout;
-  head.append(h("b", "", "Layout"), h("span", "", L.cols + "×" + L.rows + " · live"));
+  head.append(h("b", "", "Quick actions"), h("span", "", L.cols + "\u00d7" + L.rows + " grid"));
   rail.append(head);
-  const grid = h("div", "railgrid");
-  railRows = [];
-  for (const it of RAIL) {
-    const row = h("div", "railrow");
-    const c = control(it);
-    row.append(h("span", "", it.l), c);
-    grid.append(row);
-    railRows.push(c);
-    rows.push([it, c]);
-  }
-  rail.append(grid);
   const acts = h("div", "railacts");
   const mk = (label, fn, cls, title) => {
     const b = h("button", "btn " + (cls || ""), label);
@@ -2383,9 +2480,9 @@ function buildRail() {
   acts.append(
     mk("Reset", () => resetLayout(), "", "Stack every widget in one column"),
     mk("Randomise", () => randomizeLayout(), "", "Shuffle grid, spans and alignment"),
-    mk("Save preset", () => { const s = $$("#setBody details.sec").find((d) => d.firstChild.textContent === "Presets"); if (s) { s.open = true; s.scrollIntoView({ block: "start", behavior: "smooth" }); } }, "primary", "Jump to presets"),
+    mk("Save preset", () => openSection("Presets"), "primary", "Jump to presets"),
     mk("Export", () => exportData(), "", "Download a JSON backup"),
-    mk("Self-test", () => { const r = selfTest(); toast(r.fail ? r.fail + " check(s) failed — see console" : "All " + r.pass + " checks passed"); }, "", "Run the built-in checks")
+    mk("Self-test", () => { const r = selfTest(); toast(r.fail ? r.fail + " check(s) failed \u2014 see console" : "All " + r.pass + " checks passed"); }, "", "Run the built-in checks")
   );
   rail.append(acts);
   return rail;
@@ -2403,20 +2500,21 @@ function buildSettings() {
   body.append(buildRail());
   for (const sec of SCHEMA) {
     const d = h("details", "sec");
-    d.open = first ? ["Widgets", "Presets"].includes(sec.title) : open.has(sec.title);
+    d.open = open.has(sec.title);
     d.append(h("summary", "", sec.title));
     d.addEventListener("toggle", syncLayoutEdit);
     body.append(d);
+    for (const it of sec.items) { const r = control(it); rows.push([it, r]); d.append(r); }
     if (sec.custom) {
       const box = h("div", "wblock");
       d.append(box);
-      if (sec.title === "Widgets") { wblock = box; renderWidgetsBlock(); }
+      if (sec.title === "Layout") { wblock = box; renderWidgetsBlock(); }
       else renderPresets(box);
     }
-    for (const it of sec.items) { const r = control(it); rows.push([it, r]); d.append(r); }
   }
   updateVisibility();
   body.scrollTop = scroll;
+  if (setSearch) filterSettings(setSearch.value);
   syncLayoutEdit();
 }
 function updateVisibility() { for (const pair of rows) pair[1].hidden = !!pair[0].if && !pair[0].if(S()); }
@@ -2574,7 +2672,7 @@ function renderImportDialog(fileName) {
 async function runImport(file, mode) {
   const before = clone(state);
   const plan = planImport(file, mode);
-  state = sanitize({ settings: file.settings, widgets: file.widgets, presets: plan.presets, orient: plan.orient });
+  state = sanitize({ settings: file.settings, widgets: file.widgets, presets: plan.presets, orient: plan.orient, themes: file.themes });
   widgetSig = "";
   presetDirty = false;
   clearTimeout(saveTimer); saveTimer = 0;
@@ -2773,6 +2871,28 @@ function wake() { syncTheme(); tick(); loadAllWeather(); scheduleFit(); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 addEventListener("pageshow", (e) => { if (e.persisted) renderWidgets(); wake(); });
 addEventListener("focus", wake);
+const typing = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" || e.ctrlKey || e.metaKey || e.altKey || typing(e.target)) return;
+  if ((editor && editor.open) || (importDlg && importDlg.open)) return;
+  if (e.key === ",") { panel.classList.contains("open") ? closeSettings() : openSettings(); }
+  else if (e.key === "e") setEditing(!editing);
+  else if (e.key === "/") { e.preventDefault(); openSettings(); if (setSearch) setSearch.focus(); }
+});
+document.addEventListener("contextmenu", (e) => {
+  if (e.shiftKey || e.target.closest("li.outer, #settings, #popup, #ctx, dialog, .overlay, input, textarea")) return;
+  e.preventDefault();
+  const add = (kind) => () => { const w = ensureLinksWidget(); if (w) openEditor(null, kind, w); };
+  showCtx(e.clientX, e.clientY, [
+    ["Add link\u2026", add("link")],
+    ["Add group\u2026", add("group")],
+    [editing ? "Done editing" : "Edit links", () => setEditing(!editing)],
+    ["Settings", openSettings],
+    ["Layout", () => openSection("Layout")],
+    ["Sizing", () => openSection("Sizing")],
+    ["Weather settings", () => openSection("Weather")],
+  ]);
+});
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if ((editor && editor.open) || (importDlg && importDlg.open)) return;
@@ -2801,6 +2921,7 @@ browser.storage.onChanged.addListener((changes, area) => {
     pruneCache();
     const before = JSON.stringify(state);
     autoPreset();
+    enterTheme(resolvedTheme());
     if (!stored[KEY] || JSON.stringify(state) !== before) await save(); else lastJson = before;
     applyAll();
     buildSettings();
