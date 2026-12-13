@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.7.0] — 2026-12-13
+
+Settings reorganised; light and dark can now have their own layout and sizing.
+No manifest or permission changes.
+
+### Added
+- **Settings search**: a field under the panel header filters sections and controls as you type; Esc clears it.
+- **Shortcuts**: `,` toggles Settings, `e` toggles link editing, `/` opens Settings with search focused (click the page first; Firefox keeps focus in the URL bar on a fresh tab).
+- **Right-click menu** on empty page: Add link, Add group, Edit links, Settings, Layout, Sizing, Weather settings. Shift+right-click still shows Firefox's menu.
+- **Light and dark profiles**: Appearance → "Separate layout and sizing for light and dark". When on, the grid, widget positions, spans, alignment and all Sizing sliders are stored per theme and swapped when the theme changes, including "Follow the browser". Turning it on copies the current setup into both; turning it off keeps the current one.
+- Double-click any slider to reset it to its default.
+- "Set one in Settings" in the weather widget and the Save preset button now jump to the right section.
+
+### Changed
+- **All menus start collapsed.**
+- **Menu split**: Layout holds columns, rows and the widget placement cards; Sizing holds page width, grid height, spacing, UI size and the clock, greeting, weather, calendar and links sizes; Appearance is cosmetic only (corners became "Tile corner radius" here).
+- Presets now sits directly above Data.
+- The pinned top bar no longer carries sliders, only quick actions (Reset, Randomise, Save preset, Export, Self-test).
+- The bottom-right toolbar is faintly visible (25%) instead of invisible until hover.
+- "No room" messages now point to the Layout menu.
+
+### Data / migration
+- New saved fields: `settings.look.splitTheme` (default off) and `themes` (`light`, `dark`, `active`). Both are included in export and import, with widget IDs remapped on import.
+- Older exports and saved state load unchanged. Presets and orientation assignments are unaffected; with the split on, presets apply to whichever theme is active.
+
 ## [0.6.0 - 0.6.1] — 2026-12-08
 
 Layout engine rebuilt around a fixed-size stage, presets added, and the placement
