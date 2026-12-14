@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.7.1] — 2026-12-14
+
+- Sanitized the theme and orientation changes. It won't get confused anymore, if you switch around dark and light mode with orientation changes involved. It can handle both at the same time.
+
 ## [0.7.0] — 2026-12-13
 
 Settings reorganised; light and dark can now have their own layout and sizing.
