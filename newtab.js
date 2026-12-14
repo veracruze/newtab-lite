@@ -430,7 +430,7 @@ function sanitize(raw, opts) {
   if (!raw || typeof raw !== "object") {
     const settings = DEFAULT_SETTINGS(), widgets = DEFAULT_WIDGETS();
     packWidgets(widgets, settings.layout, grow);
-    return { settings, widgets, presets: [], orient: { landscape: "", portrait: "", active: "" }, themes: { light: null, dark: null, active: "" } };
+    return { settings, widgets, presets: [], orient: { landscape: "", portrait: "", active: "" }, themes: { light: null, dark: null, active: "", ori: "" } };
   }
   const base = DEFAULT_SETTINGS();
   const s = pick(base, raw.settings);
@@ -449,12 +449,26 @@ function sanitize(raw, opts) {
   const presets = remapPresets(sanitizePresets(raw.presets), idMap);
   const ids = new Set(presets.map((p) => p.id));
   const rt = raw.themes && typeof raw.themes === "object" ? raw.themes : {};
-  const themes = {
-    light: sanitizeProfile(rt.light, idMap),
-    dark: sanitizeProfile(rt.dark, idMap),
-    active: rt.active === "light" || rt.active === "dark" ? rt.active : "",
+  // v0.7.1: a theme slot is { landscape, portrait }. A legacy v0.7.0 flat profile has no
+  // orientation; only the theme that was active at save time is trusted, and it is filed
+  // under the orientation the window is in now. The inactive one is rebuilt on first visit.
+  const slot = (v, theme) => {
+    if (!v || typeof v !== "object") return null;
+    if (v.layout) {
+      const p = sanitizeProfile(v, idMap);
+      if (!p || rt.active !== theme) return null;
+      return { landscape: null, portrait: null, [orientNow()]: p };
+    }
+    const out = { landscape: sanitizeProfile(v.landscape, idMap), portrait: sanitizeProfile(v.portrait, idMap) };
+    return out.landscape || out.portrait ? out : null;
   };
-  if (!s.look.splitTheme) { themes.light = null; themes.dark = null; themes.active = ""; }
+  const themes = {
+    light: slot(rt.light, "light"),
+    dark: slot(rt.dark, "dark"),
+    active: rt.active === "light" || rt.active === "dark" ? rt.active : "",
+    ori: ORIENTS.includes(rt.ori) ? rt.ori : "",
+  };
+  if (!s.look.splitTheme) { themes.light = null; themes.dark = null; themes.active = ""; themes.ori = ""; }
   return { settings: s, widgets, presets, orient: sanitizeOrient(raw.orient, ids), themes };
 }
 const parseEntries = (text) => sanitizeEntries(
@@ -850,17 +864,33 @@ function applyProfile(p) {
 }
 function syncProfiles() {
   const T = state.themes;
-  if (T && T.active && S().look.splitTheme) T[T.active] = snapshotProfile();
+  if (!T || !T.active || !T.ori || !S().look.splitTheme) return;
+  T[T.active] = T[T.active] || { landscape: null, portrait: null };
+  T[T.active][T.ori] = snapshotProfile();
 }
+/** Enter theme `next` at the current orientation. Returns true if a saved profile was applied. */
 function enterTheme(next) {
-  const T = state.themes;
-  if (!S().look.splitTheme) { if (T.active) T.active = ""; return false; }
-  if (T.active === next) return false;
-  if (T.active) T[T.active] = snapshotProfile();
-  T.active = next;
-  if (T[next]) { applyProfile(T[next]); presetDirty = false; return true; }
-  T[next] = snapshotProfile();
+  const T = state.themes, o = orientNow();
+  if (!S().look.splitTheme) { T.active = ""; T.ori = ""; return false; }
+  if (T.active === next && T.ori === o) return false;
+  syncProfiles(); // stash the outgoing slot while the geometry still belongs to it
+  T.active = next; T.ori = o;
+  T[next] = T[next] || { landscape: null, portrait: null };
+  const p = T[next][o];
+  if (p) { applyProfile(p); presetDirty = false; return true; }
+  T[next][o] = snapshotProfile(); // first visit: inherit the current layout
   return false;
+}
+/** Single entry point for "theme or orientation may have changed". Returns true if layout changed. */
+function reconcile() {
+  if (enterTheme(resolvedTheme())) {
+    const id = state.orient[orientNow()];
+    if (id && presetById(id)) state.orient.active = id;
+    return true;
+  }
+  const applied = autoPreset(); // no saved slot: fall back to the assigned preset
+  if (applied) syncProfiles();
+  return applied;
 }
 function writeBack() {
   if (!presetDirty) return false;
@@ -986,7 +1016,8 @@ function applyPresetById(id) {
   persistPresets("Loaded “" + p.name + "” · " + bits.join(", ") + (saved ? " · previous edits saved" : ""));
 }
 portraitMQ.addEventListener("change", () => {
-  if (!autoPreset()) { renderPresets(); return; }
+  writeBack(); // flush unsaved edits into the outgoing preset first
+  if (!reconcile()) { renderPresets(); saveSoon(); return; }
   refreshAfterPresetChange();
   persistPresets("Switched to “" + presetName(state.orient.active) + "” for " + orientNow());
 });
@@ -2284,7 +2315,7 @@ function applyLook() {
 const syncTheme = () => {
   if (S().look.theme !== "auto") return;
   const want = darkMQ().matches ? "dark" : "light";
-  if (enterTheme(want)) { applyAll(); buildSettings(); saveSoon(); }
+  if (reconcile()) { applyAll(); buildSettings(); saveSoon(); }
   else if (document.documentElement.dataset.theme !== want) applyLook();
 };
 darkQuery.addEventListener("change", syncTheme);
@@ -2334,9 +2365,15 @@ function changed(path) {
   const head = path.split(".")[0];
   if (path === "look.splitTheme") {
     const T = state.themes;
-    if (S().look.splitTheme) { T.light = snapshotProfile(); T.dark = snapshotProfile(); T.active = resolvedTheme(); }
-    else { T.light = null; T.dark = null; T.active = ""; }
-  } else if (path === "look.theme" && enterTheme(resolvedTheme())) {
+    if (S().look.splitTheme) {
+      const o = orientNow();
+      T.light = { landscape: null, portrait: null };
+      T.dark = { landscape: null, portrait: null };
+      T.light[o] = snapshotProfile();
+      T.dark[o] = snapshotProfile();
+      T.active = resolvedTheme(); T.ori = o;
+    } else { T.light = null; T.dark = null; T.active = ""; T.ori = ""; }
+  } else if (path === "look.theme" && reconcile()) {
     setTimeout(() => { applyAll(); buildSettings(); }, 0);
     saveSoon();
     return;
@@ -2920,8 +2957,7 @@ browser.storage.onChanged.addListener((changes, area) => {
     wCache = c && typeof c === "object" ? (c.key && c.now ? { [c.key]: c } : c) : {};
     pruneCache();
     const before = JSON.stringify(state);
-    autoPreset();
-    enterTheme(resolvedTheme());
+    reconcile();
     if (!stored[KEY] || JSON.stringify(state) !== before) await save(); else lastJson = before;
     applyAll();
     buildSettings();
